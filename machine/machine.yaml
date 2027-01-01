@@ -1,0 +1,123 @@
+# The Talos configuration of a machine of an organization. machine.go fills it in; each
+# value is a JSON string.
+version: v1alpha1
+persist: true
+machine:
+  type: worker
+  token: {{ json .MachineToken }}
+  ca: {crt: {{ json .MachinesCA }}, key: ""}
+  # The address the cluster is reached at. Declared here because a document of its own
+  # (DummyLinkConfig) turns off DHCP on every network card, whose names nobody knows yet.
+  network:
+    interfaces:
+      - interface: organization
+        dummy: true
+        addresses: [{{ json .LinkPrefix }}]
+cluster:
+  token: {{ json .BootstrapToken }}
+---
+apiVersion: v1alpha1
+kind: UnattendedInstallConfig
+installer:
+  image: {{ json .Installer }}
+provisioning:
+  diskSelector:
+    match: {{ json .Disk }}
+  wipe: true
+reboot: true
+---
+# The installer comes in the ISO, held by its digest.
+apiVersion: v1alpha1
+kind: ImageCacheConfig
+local: {enabled: true}
+---
+# The disk opens only in this machine's TPM, to a Talos the Urupema signed.
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: STATE
+encryption:
+  provider: luks2
+  keys:
+    - slot: 0
+      tpm:
+        checkSecurebootStatusOnEnroll: true
+---
+apiVersion: v1alpha1
+kind: VolumeConfig
+name: EPHEMERAL
+mount: {secure: true}
+encryption:
+  provider: luks2
+  keys:
+    - slot: 0
+      tpm:
+        checkSecurebootStatusOnEnroll: true
+      lockToState: true
+---
+# Nothing comes in from the network the machine is on: what the cluster asks of it comes by
+# the link.
+apiVersion: v1alpha1
+kind: NetworkDefaultActionConfig
+ingress: block
+---
+# Except for the machine's own pods, which reach the cluster's API at the link's address.
+apiVersion: v1alpha1
+kind: NetworkRuleConfig
+name: pods-to-kubernetes
+portSelector:
+  ports: [6443]
+  protocol: tcp
+ingress:
+  - subnet: {{ json .Pods }}
+---
+apiVersion: v1alpha1
+kind: ExtensionServiceConfig
+name: node-link
+environment:
+  - {{ json .LinkURL }}
+  - {{ json .LinkToken }}
+---
+apiVersion: v1alpha1
+kind: HostnameConfig
+auto: "off"
+hostname: {{ json .Name }}
+---
+apiVersion: v1alpha1
+kind: ResolverConfig
+hostDNS: {enabled: true, forwardKubeDNSToHost: true}
+---
+apiVersion: v1alpha1
+kind: SecurityProfileConfig
+workloadIsolation: true
+---
+apiVersion: v1alpha1
+kind: FilesystemTrimConfig
+interval: 168h0m0s
+---
+apiVersion: v1alpha1
+kind: KubeClusterConfig
+clusterName: organization
+endpoint: {{ json .Endpoint }}
+---
+apiVersion: v1alpha1
+kind: KubeNodeConfig
+# Every machine has the link's address: it names none.
+nodeIP:
+  validSubnets: ["0.0.0.0/0", {{ json .NotLink }}]
+---
+apiVersion: v1alpha1
+kind: KubeletConfig
+image: {{ json .Kubelet }}
+config: {}
+defaultRuntimeSeccompProfileEnabled: true
+---
+apiVersion: v1alpha1
+kind: KubeNetworkConfig
+dnsDomain: cluster.local
+podSubnets: [{{ json .Pods }}]
+serviceSubnets: [{{ json .Services }}]
+---
+apiVersion: v1alpha1
+kind: KubeAPIServerCAConfig
+acceptedCAs:
+  - {{ json .ClusterCA }}

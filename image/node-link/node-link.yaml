@@ -1,0 +1,16 @@
+# The Talos extension service that links an installed machine to its organization's cluster
+# (node-connector/link). LINK_URL and LINK_TOKEN come in the machine's configuration.
+name: node-link
+container:
+  entrypoint: ./node-link
+  environment:
+    - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+  mounts:
+    - source: /etc/ssl/certs
+      destination: /etc/ssl/certs
+      type: bind
+      options: [rbind, ro]
+depends:
+  - configuration: true
+  - network: [addresses, connectivity]
+restart: always

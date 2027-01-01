@@ -1,0 +1,5 @@
+# Without a configuration, Talos takes one from anyone who reaches its port 50000. This
+# closes every port of the machine to the network it is on, until it has its own.
+apiVersion: v1alpha1
+kind: NetworkDefaultActionConfig
+ingress: block

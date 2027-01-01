@@ -1,0 +1,9 @@
+version: v1alpha1
+metadata:
+  name: node-link
+  version: v1.0.0
+  author: Urupema
+  description: Links this machine to its organization's cluster.
+  compatibility:
+    talos:
+      version: ">= v1.14.0"
