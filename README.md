@@ -19,6 +19,8 @@ everything of ours that runs on the machine, and what checks its proof.
 
 It takes a TPM 2.0 with its SHA-256 PCRs on, Secure Boot, and a wired network.
 
+![The screen of the ISO, with the code, a QR code of the Forja's address and three steps](docs/screen.png)
+
 ## What is here
 
 | Path | What it is |
@@ -123,13 +125,22 @@ The tests of the TPM run against a software one, [swtpm](https://github.com/stef
 when `NODE_ENROLL_SWTPM` names it; [the CI](.github/workflows/test.yml) shows how. It also
 builds the ISO on two machines, with keys made for each and thrown away, and compares them.
 
-To build the ISO, [`image/build.sh`](image/build.sh) says what it takes. Besides the ISO, it
+The screens are drawn with the characters of Linux's text console, which are made for each of
+them ([`cmd/node-enroll/console.go`](cmd/node-enroll/console.go)). The logo and the letters
+come from [the brand](https://urupema.github.io/marca/), by
+[`art/make.py`](cmd/node-enroll/art/make.py).
+
+To build the ISO, [`image/build.sh`](image/build.sh) says what it takes, and
+[`image/VERSION`](image/VERSION) is the version the screen shows. Besides the ISO, it
 writes `release.json` and `signer.pem`, what a server must know of it.
 
 ## License
 
 [Apache-2.0](LICENSE), for the code of this repository. It gives no right to the names and
-marks of the Instituto Urupema, nor to its signing keys.
+marks of the Instituto Urupema, such as the logo on the screen, nor to its signing keys.
+
+The letters on the screen are of JetBrains Mono, under the
+[SIL Open Font License](cmd/node-enroll/art/OFL-JetBrainsMono.txt).
 
 The ISO also carries what is not ours, under its own licenses: Talos (MPL-2.0), and what
 Talos brings, Linux (GPL-2.0) among it.

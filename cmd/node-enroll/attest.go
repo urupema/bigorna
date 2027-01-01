@@ -40,7 +40,7 @@ func checkPCRs(tpm transport.TPM) error {
 		return fmt.Errorf("reading the TPM's PCR banks: %w", err)
 	}
 	if !quotable(banks.PCRSelections) {
-		return errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")
+		return unfit{errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")}
 	}
 	return nil
 }
