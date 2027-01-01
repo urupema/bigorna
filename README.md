@@ -28,7 +28,7 @@ It takes a TPM 2.0 with its SHA-256 PCRs on, Secure Boot, and a wired network.
 | [`machine/machine.yaml`](machine/machine.yaml) | The Talos configuration a machine gets: what it runs and what it lets in |
 | [`verify`](verify) | What decides whether a proof holds |
 | [`image`](image) | `build.sh`, which builds the ISO and the Talos it installs, and what goes in them |
-| [`cmd/bigorna`](cmd/bigorna) | `bigorna measure`, the PCR 11 values of an image |
+| [`cmd/bigorna`](cmd/bigorna), [`compare`](compare) | `bigorna compare`, which [checks an official ISO](#check-an-official-iso), and `bigorna measure`, the PCR 11 values of an image |
 
 The server that answers the machine, the clusters and the signing keys are not here.
 
@@ -77,19 +77,54 @@ machine then asks for a new one. After any other failure it repeats the call.
 - **"Reset system disk" stays in the ISO's boot menu.** Talos's image builder always adds it.
   Whoever is at the machine can wipe its disk anyway, and a machine booted from it is refused.
 
+## Check an official ISO
+
+Anyone can check that an official ISO is what this repository builds, without the Urupema's
+keys: build your own from the same commit, signed with keys you make, and compare the two.
+It takes Linux on amd64, Docker, Go, talosctl of the version of Talos in [`go.mod`](go.mod),
+and port 5000 free.
+
+```sh
+keys=$(scripts/throwaway-keys.sh)
+ENROLL_URL=https://forja.institutourupema.com.br/enroll KEYS=$keys image/build.sh mine
+go run ./cmd/bigorna compare --signer signer.pem official.iso mine/metal-amd64-secureboot.iso
+```
+
+`signer.pem` is the Urupema's certificate. Take it from where the Urupema publishes it, not
+from whoever gave you the ISO.
+
+It reads the two ISOs by itself, both file systems of each, and follows the installer inside
+them down to each file. Everything must be equal, but for:
+
+- **the signatures**, which must be the signer's over each program;
+- **the signer's certificate**, where the ISO enrolls it; the others must be the same;
+- **the key of the PCR signatures**, one in the whole ISO, and what it signs.
+
+A file that only one of them has, or bytes that belong to no file, fail too.
+
+**What it does not tell:**
+
+- That this code is safe: that is for whoever reads it.
+- What is inside Talos. Its images come as their makers publish them, held by their digests
+  in [`image/build.sh`](image/build.sh).
+- What is in the spare fields of the file systems, such as dates and permissions, and of the
+  signatures. Nothing that runs is there.
+
 ## Build and test
 
 ```sh
 go test ./...
 ```
 
+Everything the build takes is held by a version or a digest. To change the version of
+Talos, change it in `go.mod` with the digests of its images in `image/build.sh`.
+
 The tests of the TPM run against a software one, [swtpm](https://github.com/stefanberger/swtpm),
 when `NODE_ENROLL_SWTPM` names it; [the CI](.github/workflows/test.yml) shows how. It also
-builds the ISO, with keys made for the run and thrown away.
+builds the ISO on two machines, with keys made for each and thrown away, and compares them.
 
 To build the ISO, [`image/build.sh`](image/build.sh) says what it takes. Besides the ISO, it
-writes `release.json` and `signer.pem`, what a server must know of it. The version of Talos is
-that of `github.com/siderolabs/talos/pkg/machinery` in [`go.mod`](go.mod).
+writes `release.json` and `signer.pem`, what a server must know of it.
 
 ## License
 

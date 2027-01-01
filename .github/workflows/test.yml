@@ -35,6 +35,7 @@ jobs:
           swtpm socket --tpm2 --tpmstate dir="$state" --server type=tcp,port=2321 --ctrl type=tcp,port=2322 --flags startup-clear --daemon
           go test ./...
 
+  # An ISO as the Urupema would give away, but for the keys.
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -47,11 +48,47 @@ jobs:
         run: bash scripts/install-talosctl.sh
       - name: Build the ISO, with the installer in it, with throwaway keys
         run: |
-          keys=$(mktemp -d -p /dev/shm)
-          # The image builder reads only PKCS #1 keys.
-          openssl genrsa -traditional -out "$keys/uki-signing-key.pem" 4096
-          openssl req -x509 -days 1 -subj '/CN=throwaway' -key "$keys/uki-signing-key.pem" -out "$keys/uki-signing-cert.pem"
-          openssl genrsa -traditional -out "$keys/pcr-signing-key.pem" 2048
+          keys=$(scripts/throwaway-keys.sh)
           ENROLL_URL=https://enroll.invalid KEYS=$keys image/build.sh "$RUNNER_TEMP/out"
-          test -s "$RUNNER_TEMP/out/metal-amd64-secureboot.iso"
           jq -e '(.installer | test("@sha256:[0-9a-f]{64}$")) and (.images | length > 0) and .iso.sizeBytes > 300000000' "$RUNNER_TEMP/out/release.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iso
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+          compression-level: 0
+
+  # Whoever checks it, on another machine and with other keys.
+  compare:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iso
+          path: ${{ runner.temp }}/official
+      - name: Install talosctl
+        run: bash scripts/install-talosctl.sh
+      - name: Build the same ISO, and one that sends the machine elsewhere
+        run: |
+          keys=$(scripts/throwaway-keys.sh)
+          ENROLL_URL=https://enroll.invalid KEYS=$keys image/build.sh "$RUNNER_TEMP/mine"
+          ENROLL_URL=https://elsewhere.invalid KEYS=$keys image/build.sh "$RUNNER_TEMP/elsewhere"
+      - name: The first matches, and the other does not
+        run: |
+          iso=metal-amd64-secureboot.iso
+          go build -o "$RUNNER_TEMP/bigorna" ./cmd/bigorna
+          "$RUNNER_TEMP/bigorna" compare --signer "$RUNNER_TEMP/official/signer.pem" "$RUNNER_TEMP/official/$iso" "$RUNNER_TEMP/mine/$iso"
+          if "$RUNNER_TEMP/bigorna" compare --signer "$RUNNER_TEMP/mine/signer.pem" "$RUNNER_TEMP/elsewhere/$iso" "$RUNNER_TEMP/official/$iso"; then
+            echo "an ISO that differs matched" >&2
+            exit 1
+          fi
+      - name: An altered ISO does not match
+        env:
+          BIGORNA_ISOS: ${{ runner.temp }}/official/metal-amd64-secureboot.iso,${{ runner.temp }}/official/signer.pem,${{ runner.temp }}/mine/metal-amd64-secureboot.iso
+        run: go test -count=1 -v ./compare

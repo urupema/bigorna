@@ -14,7 +14,13 @@
 # Besides the ISO, the output has what the server must know of it: release.json, with the
 # installer's digest, the PCR 11 values and the ISO's version, size and SHA-256, and
 # signer.pem, the certificate it is signed with.
+#
+# Whoever builds the same commit with the same ENROLL_URL gets the same ISO, but for the
+# signatures and the keys: `bigorna compare` checks it. So everything that goes in is held by
+# its digest, and nothing takes the time or the versions of this machine.
 set -euo pipefail
+export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1767225600
+unset GOFLAGS GOEXPERIMENT GOAMD64 GOFIPS140
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(dirname "$here")
@@ -28,8 +34,18 @@ for file in uki-signing-key.pem uki-signing-cert.pem pcr-signing-key.pem; do
 done
 
 talos=$(go -C "$root" list -m -f '{{.Version}}' github.com/siderolabs/talos/pkg/machinery)
-imager=ghcr.io/siderolabs/imager:$talos
-base=ghcr.io/siderolabs/installer-base:$talos
+# Of the same version of Talos: change the three together.
+images_of=v1.14.7
+imager=ghcr.io/siderolabs/imager@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7
+base=ghcr.io/siderolabs/installer-base@sha256:7638f77573d8aff95d99190c5850e54f0c01de75d37e755e65ba73920130aec2
+registry_image=registry@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+[[ $talos == "$images_of" ]] || { echo "go.mod has Talos $talos, and the images here are of $images_of" >&2; exit 1; }
+[[ $(talosctl version --client --short) == *"$talos"* ]] || { echo "talosctl is not $talos" >&2; exit 1; }
+GOTOOLCHAIN=go$(go -C "$root" list -m -f '{{.GoVersion}}')
+export GOTOOLCHAIN
+# Docker may compress an image again on its way through it, which changes its digest: crane
+# moves it as it is.
+crane() { go run github.com/google/go-containerregistry/cmd/crane@v0.22.1 "$@"; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -51,8 +67,7 @@ extension node-enroll
 extension node-link
 
 docker pull -q --platform linux/amd64 "$imager" >/dev/null
-docker pull -q --platform linux/amd64 "$base" >/dev/null
-docker save --platform linux/amd64 "$base" | tar -C "$work/in/base" -xf -
+crane pull --platform linux/amd64 --format oci --annotate-ref "$base" "$work/in/base"
 
 profile() { # <kind>
   cat <<YAML
@@ -89,7 +104,7 @@ YAML
   printf 'output: {kind: %s, outFormat: raw}\n' "$1"
 }
 build() { # <kind> <output directory>
-  profile "$1" | docker run --rm -i --network none \
+  profile "$1" | docker run --rm -i --network none -e SOURCE_DATE_EPOCH \
     -v "$KEYS:/secureboot:ro" -v "$work/in:/in:ro" -v "$2:/out" "$imager" -
 }
 
@@ -98,14 +113,11 @@ build() { # <kind> <output directory>
 installer=127.0.0.1:5000/installer
 mkdir "$work/installer"
 build installer "$work/installer"
-loaded=$(docker load -qi "$work/installer/installer-amd64-secureboot.tar" | sed 's/^Loaded image[^:]*: //')
-docker tag "$loaded" "$installer:$talos"
-registry=$(docker run -d --rm -p 127.0.0.1:5000:5000 registry:3)
+registry=$(docker run -d --rm -p 127.0.0.1:5000:5000 "$registry_image")
 trap 'docker rm -f "$registry" >/dev/null; rm -rf "$work"' EXIT
 for _ in {1..30}; do curl -fs http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
-docker push -q "$installer:$talos" >/dev/null
-digest=$(curl -fsI -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-  "http://127.0.0.1:5000/v2/installer/manifests/$talos" | tr -d '\r' | sed -n 's/^docker-content-digest: //Ip')
+crane push --insecure "$work/installer/installer-amd64-secureboot.tar" "$installer:$talos" >/dev/null
+digest=$(crane digest --insecure "$installer:$talos")
 [[ $digest == sha256:* ]] || { echo "the installer has no digest" >&2; exit 1; }
 talosctl image cache-create --insecure --cosign-signatures=false --images "$installer@$digest" --image-cache-path "$work/in/cache" >/dev/null
 build iso "$out"
