@@ -92,7 +92,7 @@ input:
   secureboot:
     # Microsoft's certificates too: a video card's firmware is signed with them, and without
     # them the machine may show nothing, not even the code. Another system they sign may boot,
-    # and neither passes the proof nor opens the disk (README.md).
+    # and neither passes the proof nor opens the disk (docs/como-funciona.md).
     includeWellKnownCerts: true
     secureBootSigner: {keyPath: /secureboot/uki-signing-key.pem, certPath: /secureboot/uki-signing-cert.pem}
     pcrSigner: {keyPath: /secureboot/pcr-signing-key.pem}
