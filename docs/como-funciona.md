@@ -29,6 +29,17 @@ então pede outro. Depois de qualquer outra falha, ela repete a chamada.
 - **O Secure Boot estava ativado**, e tudo o que iniciou está assinado pela chave da Urupema.
 - **Ela responde a este desafio.** O servidor aceita cada nonce uma única vez.
 
+### O que a prova não garante
+
+Fora o TPM físico e a resposta ao desafio, tudo depende de o firmware medir o boot nos PCRs
+0-7 em SHA-256. Alguns firmwares não fazem isso
+([CVE-2021-42299](https://google.github.io/security-research/pocs/bios/tpm-carte-blanche/writeup.html)),
+e outro sistema que inicie numa máquina dessas pode preencher os PCRs por conta própria e dar
+a prova de um boot legítimo. O servidor não consegue diferenciar os dois casos.
+
+A ISO recusa essa máquina antes de mostrar o código. Isso protege quem liga a máquina pela
+ISO, mas não impede quem, de propósito, liga outro sistema.
+
 ## Por que é assim
 
 - **Um programa nosso.** O cadastro do próprio Talos não envia os discos, e ninguém poderia

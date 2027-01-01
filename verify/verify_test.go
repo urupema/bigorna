@@ -133,6 +133,49 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// Firmware that leaves SHA-256 PCRs alone (TPM Carte Blanche, CVE-2021-42299), and logs the
+// boot all the same.
+func TestAFirmwareThatLeavesPCRsUnmeasuredIsRefusedByItsName(t *testing.T) {
+	log := must(parseEventLog(buildLog(goodBoot(signer))))
+	onlyPCR0 := log.start()
+	onlyPCR0[0] = log.replay()[0]
+	allButPCR7 := log.replay()
+	allButPCR7[7] = log.start()[7]
+	for name, test := range map[string]struct {
+		pcrs  [8][]byte
+		image []byte
+	}{
+		"none measured":           {log.start(), image},
+		"none, nor the image":     {log.start(), make([]byte, 32)},
+		"only PCR 0, as a laptop": {onlyPCR0, image},
+		"all but PCR 7":           {allButPCR7, image},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := verifier(t).Verify(context.Background(), tpm.quoting(nonce, test.pcrs, goodBoot(signer), test.image, cert), nonce)
+			var refusal *Refusal
+			if !errors.As(err, &refusal) || refusal.Reason != ProofFailed || !strings.Contains(refusal.Detail, "does not measure the whole boot") {
+				t.Errorf("err = %#v", err)
+			}
+		})
+	}
+}
+
+// What Verify cannot refuse, on the same firmware: another system extends the PCRs, left at
+// their start, with the digests of a genuine log, and PCR 11 with the image's public value. If
+// this test fails because the forgery is refused, the limit in Verify's comment is gone.
+func TestAForgeryOnAFirmwareThatMeasuresNothingIsAKnownLimit(t *testing.T) {
+	log := must(parseEventLog(buildLog(goodBoot(signer))))
+	pcrs := log.start()
+	for _, e := range log.events {
+		if e.kind != evNoAction {
+			pcrs[e.pcr] = extend(pcrs[e.pcr], e.digest)
+		}
+	}
+	if _, err := verifier(t).Verify(context.Background(), tpm.quoting(nonce, pcrs, goodBoot(signer), image, cert), nonce); err != nil {
+		t.Errorf("the forgery is refused now: %v", err)
+	}
+}
+
 func TestAFirmwareThatMeasuresNoSecureBootVariablePassesOnTheImagesItVerified(t *testing.T) {
 	events := slices.DeleteFunc(goodBoot(signer), func(e testEvent) bool { return e.kind == evEFIVariableDriverConfig })
 	if _, err := verifier(t).Verify(context.Background(), tpm.evidence(nonce, events, image, cert), nonce); err != nil {

@@ -190,14 +190,20 @@ func extend(pcr, digest []byte) []byte {
 	return h.Sum(nil)
 }
 
-// replay gives the PCRs 0-7 the log leads to: each starts at zero (PCR 0 at the startup
-// locality) and is extended by every event but EV_NO_ACTION.
-func (l *eventLog) replay() [8][]byte {
+// start gives the PCRs 0-7 before any event: zero, and PCR 0 the startup locality.
+func (l *eventLog) start() [8][]byte {
 	var pcrs [8][]byte
 	for i := range pcrs {
 		pcrs[i] = make([]byte, sha256.Size)
 	}
 	pcrs[0][sha256.Size-1] = l.locality
+	return pcrs
+}
+
+// replay gives the PCRs 0-7 the log leads to: each is extended from its start by every event
+// but EV_NO_ACTION.
+func (l *eventLog) replay() [8][]byte {
+	pcrs := l.start()
 	for _, e := range l.events {
 		if e.pcr < 8 && e.kind != evNoAction {
 			pcrs[e.pcr] = extend(pcrs[e.pcr], e.digest)

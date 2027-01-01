@@ -110,6 +110,7 @@ Até a tela dizer **"Máquina comprovada"**, nada foi instalado e nenhum disco f
 | A máquina ignora o pendrive e abre outro sistema ou o assistente do fabricante | As chaves da ISO podem não estar gravadas. Repita a [preparação da BIOS](#prepare-a-bios) |
 | "a máquina não tem um TPM 2.0 ligado" | Ative o TPM na BIOS |
 | "o TPM desta máquina está sem SHA-256" | Veja [o SHA-256 está desligado](#o-sha-256-está-desligado) |
+| "a BIOS desta máquina não registra o boot inteiro em SHA-256" | Atualize a BIOS e repita o [teste](#teste-o-tpm-antes). Se não resolver, use outra máquina |
 | "Falando com o Forja" não some | Confira o cabo de rede, a internet e se a rede libera o endereço do Forja |
 | "nenhum disco foi encontrado além do pendrive" | Confira se a BIOS mostra o disco. Um disco sem número de série nem WWID não serve |
 | O código aparece, mas o Forja recusa a máquina | Veja o motivo no [guia do Forja](https://forja.institutourupema.com.br/docs/guias/nos/#acompanhar). Se for a prova do TPM, faça o [teste dos 8 códigos](#teste-o-tpm-antes) |
