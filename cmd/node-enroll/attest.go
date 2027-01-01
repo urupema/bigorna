@@ -5,6 +5,7 @@ package main
 // returning the secret of the activation, which decrypts the configuration.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -59,6 +60,35 @@ func quotable(banks []tpm2.TPMSPCRSelection) bool {
 		return true
 	}
 	return false
+}
+
+// checkMeasured tells whether the firmware measured the boot into every SHA-256 PCR of 0-7.
+// Some firmware keeps the bank on and measures only into SHA-1. Whatever boots there can
+// extend the PCRs left alone to look like any boot (CVE-2021-42299), and the server cannot
+// tell, so a machine that booted this ISO stops here.
+func checkMeasured(tpm transport.TPM) error {
+	for pcr := range uint(8) {
+		// One at a time: a TPM may answer fewer PCRs than it was asked for.
+		rsp, err := tpm2.PCRRead{PCRSelectionIn: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
+			Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(pcr),
+		}}}}.Execute(tpm)
+		if err != nil {
+			return fmt.Errorf("reading PCR %d: %w", pcr, err)
+		}
+		if len(rsp.PCRValues.Digests) != 1 {
+			return fmt.Errorf("reading PCR %d: the TPM answered %d values", pcr, len(rsp.PCRValues.Digests))
+		}
+		if !extended(rsp.PCRValues.Digests[0].Buffer) {
+			return unfit{errors.New("a BIOS desta máquina não registra o boot inteiro em SHA-256: atualize a BIOS ou use outra máquina")}
+		}
+	}
+	return nil
+}
+
+// extended tells whether a PCR left the value it starts at: zeros, but for the last byte of
+// PCR 0, which is the locality the TPM started in.
+func extended(pcr []byte) bool {
+	return len(pcr) > 0 && !bytes.Equal(pcr[:len(pcr)-1], make([]byte, len(pcr)-1))
 }
 
 // akTemplate is a restricted ECDSA P-256 signing key. Created as a primary key of the

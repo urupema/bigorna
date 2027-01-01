@@ -17,7 +17,8 @@ everything of ours that runs on the machine, and what checks its proof.
 5. The installed machine opens one HTTPS connection to its organization's cluster
    (`node-link`), and accepts none from the network it is on.
 
-It takes a TPM 2.0 with its SHA-256 PCRs on, Secure Boot, and a wired network.
+It takes a TPM 2.0, firmware that measures the boot into its SHA-256 PCRs, Secure Boot, and a
+wired network.
 
 ![The screen of the ISO, with the code, a QR code of the Forja's address and three steps](docs/screen.png)
 
@@ -59,6 +60,13 @@ machine then asks for a new one. After any other failure it repeats the call.
   accepted.
 - **Secure Boot was on**, and everything booted is signed by the Urupema's key.
 - **It answers this challenge.** The server takes each nonce once.
+
+**What it does not hold.** All but the TPM and the challenge rests on the firmware measuring
+the boot into the SHA-256 PCRs 0-7. Some firmware leaves them alone
+([CVE-2021-42299](https://google.github.io/security-research/pocs/bios/tpm-carte-blanche/writeup.html)),
+and another system started there can extend them itself and give the proof of a genuine boot.
+The server cannot tell the two apart. The ISO refuses such a machine before it shows a code,
+which protects an owner who boots it, but not from whoever boots something else on purpose.
 
 ## Why it is this way
 

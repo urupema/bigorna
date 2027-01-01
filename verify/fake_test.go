@@ -76,8 +76,12 @@ func attestOf(nonce, digest, pcrs []byte) []byte {
 // evidence is an honest TPM's answer for a machine whose firmware measured log and whose
 // loader measured image.
 func (f *fakeTPM) evidence(nonce []byte, log []testEvent, image []byte, certificate []byte) Evidence {
+	return f.quoting(nonce, must(parseEventLog(buildLog(log))).replay(), log, image, certificate)
+}
+
+// quoting is the same for a TPM whose PCRs 0-7 are pcrs, whatever the log says.
+func (f *fakeTPM) quoting(nonce []byte, pcrs [8][]byte, log []testEvent, image []byte, certificate []byte) Evidence {
 	raw := buildLog(log)
-	pcrs := must(parseEventLog(raw)).replay()
 	digest := sha256.Sum256(append(bytes.Join(pcrs[:], nil), image...))
 	attest := attestOf(nonce, digest[:], quotedPCRs)
 	return Evidence{

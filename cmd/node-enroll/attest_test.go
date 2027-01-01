@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -50,6 +51,39 @@ func TestATPMWithoutTheSHA256PCRsIsToldSo(t *testing.T) {
 func TestATPMWithTheSHA256PCRsPasses(t *testing.T) {
 	if err := checkPCRs(openSWTPM(t)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAPCRThatLeftItsStartIsExtended(t *testing.T) {
+	zeros, locality, measured := make([]byte, 32), make([]byte, 32), make([]byte, 32)
+	locality[31] = 3
+	measured[0] = 1
+	for name, test := range map[string]struct {
+		pcr  []byte
+		want bool
+	}{"zeros": {zeros, false}, "the startup locality": {locality, false}, "nothing": {nil, false}, "measured": {measured, true}} {
+		if got := extended(test.pcr); got != test.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// The software TPM has no firmware, so its PCRs 0-7 start as such a machine leaves them.
+func TestAFirmwareThatLeavesAPCRUnmeasuredIsToldSo(t *testing.T) {
+	tpm := openSWTPM(t)
+	for pcr := range tpm2.TPMHandle(8) {
+		if err := checkMeasured(tpm); !errors.As(err, &unfit{}) {
+			t.Fatalf("with PCRs %d-7 unmeasured: %v", pcr, err)
+		}
+		if _, err := (tpm2.PCRExtend{
+			PCRHandle: tpm2.AuthHandle{Handle: pcr, Auth: tpm2.PasswordAuth(nil)},
+			Digests:   tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: tpm2.TPMAlgSHA256, Digest: bytes.Repeat([]byte{1}, 32)}}},
+		}).Execute(tpm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkMeasured(tpm); err != nil {
+		t.Errorf("with all measured: %v", err)
 	}
 }
 

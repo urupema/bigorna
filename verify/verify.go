@@ -15,6 +15,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math/big"
+	"slices"
 
 	"github.com/google/go-tpm/tpm2"
 )
@@ -187,6 +188,11 @@ func readQuote(e Evidence, ak *ecdsa.PublicKey, nonce []byte) ([]byte, error) {
 // Verify gives the machine the evidence proves: a manufacturer's TPM, which quoted one
 // Secure Boot of one of the Urupema's ISOs over nonce. That the AK lives in that TPM is
 // proven by Seal: nothing else can open what it returns.
+//
+// It trusts the firmware to have measured the boot into the SHA-256 PCRs 0-7. Where the
+// firmware leaves them alone (CVE-2021-42299), another system can extend them itself to what a
+// genuine log leads to, and no evidence of the TPM tells that from a genuine boot. Only the
+// ISO, when it is what booted, finds such a machine (checkMeasured of cmd/node-enroll).
 func (v *Verifier) Verify(ctx context.Context, e Evidence, nonce []byte) (*Machine, error) {
 	ak, akName, err := readAK(e.AKPublic)
 	if err != nil {
@@ -205,8 +211,10 @@ func (v *Verifier) Verify(ctx context.Context, e Evidence, nonce []byte) (*Machi
 		return nil, refuse(ProofFailed, "%v", err)
 	}
 	pcrs := log.replay()
-	firmware := bytes.Join(pcrs[:], nil)
-	if !v.matches(firmware, quoted) {
+	if !v.matches(pcrs, quoted) {
+		if v.unmeasured(log, pcrs, quoted) {
+			return nil, refuse(ProofFailed, "the firmware does not measure the whole boot into the SHA-256 PCRs 0-7: such a machine cannot prove what it booted")
+		}
 		// What the log shows of the boot says more to the person than the digest does.
 		if err := log.checkBoot(v.Signer); err != nil {
 			return nil, err
@@ -234,12 +242,31 @@ func (v *Verifier) Verify(ctx context.Context, e Evidence, nonce []byte) (*Machi
 }
 
 // matches says whether the quoted digest is of these PCRs 0-7 and of one of the images.
-func (v *Verifier) matches(firmware, quoted []byte) bool {
+func (v *Verifier) matches(pcrs [8][]byte, quoted []byte) bool {
+	firmware := bytes.Join(pcrs[:], nil)
 	for _, image := range v.Images {
-		h := sha256.New()
-		h.Write(firmware)
-		h.Write(image)
-		if bytes.Equal(h.Sum(nil), quoted) {
+		digest := sha256.Sum256(slices.Concat(firmware, image))
+		if bytes.Equal(digest[:], quoted) {
+			return true
+		}
+	}
+	return false
+}
+
+// unmeasured says whether the quoted digest is of an honest machine whose firmware logged the
+// boot and left some of the SHA-256 PCRs 0-7 as they start, PCR 11 too or not. The quote has
+// only the digest of the PCRs, so every set of them is tried.
+func (v *Verifier) unmeasured(log *eventLog, pcrs [8][]byte, quoted []byte) bool {
+	start := log.start()
+	untouched := Verifier{Images: append(slices.Clone(v.Images), make([]byte, sha256.Size))}
+	for set := 1; set < 1<<len(pcrs); set++ {
+		partial := pcrs
+		for i := range partial {
+			if set&(1<<i) != 0 {
+				partial[i] = start[i]
+			}
+		}
+		if untouched.matches(partial, quoted) {
 			return true
 		}
 	}
