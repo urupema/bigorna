@@ -1,0 +1,46 @@
+name: build-test-iso
+
+# Builds an ISO for a test with a real machine, signed with keys made for this run and thrown
+# away with the runner: nobody can sign another image a machine installed from it accepts, so
+# it is never updated, only installed again. The ISO goes to a prerelease, with what the
+# server must know of it (release.json and signer.pem). The Urupema's own keys never come here.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Install talosctl
+        run: bash scripts/install-talosctl.sh
+      - name: Build the ISO with throwaway keys
+        run: |
+          set -euo pipefail
+          keys=$(scripts/throwaway-keys.sh)
+          trap 'rm -rf "$keys"' EXIT
+          ENROLL_URL=https://forja.institutourupema.com.br/enroll KEYS=$keys image/build.sh "$RUNNER_TEMP/out"
+      - name: Publish it as a prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # A run started again makes other keys and another ISO: another prerelease.
+          TEST: ${{ github.run_number }}.${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/out"
+          iso=urupema-test-$TEST.iso
+          mv metal-amd64-secureboot.iso "$iso"
+          gh release create "test-iso-$TEST" "$iso" release.json signer.pem \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Test ISO $TEST" \
+            --notes "For tests only, signed with keys that no longer exist. SHA-256 of the ISO: $(jq -r .iso.sha256 release.json)."
