@@ -90,3 +90,11 @@ builds the ISO, with keys made for the run and thrown away.
 To build the ISO, [`image/build.sh`](image/build.sh) says what it takes. Besides the ISO, it
 writes `release.json` and `signer.pem`, what a server must know of it. The version of Talos is
 that of `github.com/siderolabs/talos/pkg/machinery` in [`go.mod`](go.mod).
+
+## License
+
+[Apache-2.0](LICENSE), for the code of this repository. It gives no right to the names and
+marks of the Instituto Urupema, nor to its signing keys.
+
+The ISO also carries what is not ours, under its own licenses: Talos (MPL-2.0), and what
+Talos brings, Linux (GPL-2.0) among it.
