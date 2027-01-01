@@ -12,6 +12,7 @@ require (
 	github.com/siderolabs/talos/pkg/machinery v1.14.7
 	golang.org/x/sys v0.50.0
 	google.golang.org/grpc v1.86.0
+	rsc.io/qr v0.2.0
 )
 
 require (

@@ -6,11 +6,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"time"
+	"unicode"
 
 	"github.com/cosi-project/runtime/pkg/safe"
 	"github.com/google/go-tpm/tpm2/transport/linuxtpm"
@@ -39,10 +41,10 @@ func main() {
 	if err := checkURL(url); err != nil {
 		log.Fatal(err)
 	}
-	draw := show(dev)
+	display := show(dev, site(url))
 	for {
-		if err := enroll(context.Background(), url, draw); err != nil {
-			draw("Não foi possível conectar: "+printable(err.Error())+".", "Nada foi instalado, e nenhum disco foi apagado.", "Um código novo aparece em instantes.")
+		if err := enroll(context.Background(), url, display); err != nil {
+			display(failureScreen(err))
 			time.Sleep(retryAfter)
 			continue
 		}
@@ -51,7 +53,23 @@ func main() {
 	}
 }
 
-func enroll(ctx context.Context, url string, draw func(...string)) error {
+// unfit is a machine that gets no code until its owner changes something in it.
+type unfit struct{ error }
+
+func failureScreen(err error) screen {
+	reason := []rune(printable(err.Error()) + ".")
+	reason[0] = unicode.ToUpper(reason[0])
+	next := "Um código novo aparece em instantes."
+	if errors.As(err, &unfit{}) {
+		next = "Desligue a máquina, faça o ajuste e ligue pelo pendrive outra vez."
+	}
+	s := say("Não foi possível conectar", string(reason), "", next)
+	s.notes = []string{"Nada foi instalado, e nenhum disco foi apagado."}
+	s.record = record(Machine{})
+	return s
+}
+
+func enroll(ctx context.Context, url string, display func(screen)) error {
 	// machined gives an extension service on its socket the role it asks for.
 	ctx = metadata.AppendToOutgoingContext(ctx, constants.APIAuthzRoleMetadataKey, "os:admin")
 	talos, err := client.New(ctx, client.WithUnixSocket(constants.MachineSocketPath), client.WithGRPCDialOptions(grpc.WithTransportCredentials(insecure.NewCredentials())))
@@ -65,7 +83,7 @@ func enroll(ctx context.Context, url string, draw func(...string)) error {
 	}
 	tpm, err := linuxtpm.Open(dev + "/tpmrm0")
 	if err != nil {
-		return fmt.Errorf("a máquina não tem um TPM 2.0 ligado: %w", err)
+		return unfit{fmt.Errorf("a máquina não tem um TPM 2.0 ligado: %w", err)}
 	}
 	defer tpm.Close()
 	if err := checkPCRs(tpm); err != nil {
@@ -76,7 +94,7 @@ func enroll(ctx context.Context, url string, draw func(...string)) error {
 		url:      url,
 		http:     &http.Client{Timeout: 30 * time.Second},
 		interval: 3 * time.Second,
-		show:     draw,
+		show:     display,
 		quote: func(nonce []byte) (*QuoteResult, error) {
 			events, err := os.ReadFile(eventLog)
 			if err != nil {

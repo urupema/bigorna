@@ -57,7 +57,8 @@ out=$(realpath "$out")
 extension() { # <name>
   local tree=$work/$1
   mkdir -p "$tree/rootfs/usr/local/etc/containers" "$tree/rootfs/usr/local/lib/containers/$1/etc/ssl/certs"
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$root" build -trimpath -buildvcs=false -ldflags='-s -w' \
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$root" build -trimpath -buildvcs=false \
+    -ldflags="-s -w -X main.isoVersion=$(cat "$here/VERSION") -X main.talosVersion=$talos" \
     -o "$tree/rootfs/usr/local/lib/containers/$1/$1" "./cmd/$1"
   cp "$here/$1/manifest.yaml" "$tree/manifest.yaml"
   sed "s|@ENROLL_URL@|$ENROLL_URL|" "$here/$1/$1.yaml" >"$tree/rootfs/usr/local/etc/containers/$1.yaml"

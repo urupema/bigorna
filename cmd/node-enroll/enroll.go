@@ -70,7 +70,7 @@ type enroller struct {
 	url      string
 	http     *http.Client
 	interval time.Duration
-	show     func(lines ...string)
+	show     func(screen)
 	quote    func(nonce []byte) (*QuoteResult, error)
 	activate func(credentialBlob, encryptedSecret []byte) ([]byte, error)
 	apply    func(ctx context.Context, config []byte) error
@@ -148,12 +148,14 @@ func (e *enroller) run(ctx context.Context, machine Machine) error {
 	if len(machine.Disks) == 0 {
 		return errors.New("nenhum disco foi encontrado além do pendrive")
 	}
-	e.show("Falando com o Forja...", "Se esta mensagem não sumir, confira o cabo de rede e a internet.")
+	connecting := say("Falando com o Forja", "Se esta mensagem não sumir, confira o cabo de rede e a internet.")
+	connecting.record = record(machine)
+	e.show(connecting)
 	var reg registration
 	if err := e.retry(ctx, "/codes", machine, &reg); err != nil {
 		return err
 	}
-	e.show(codeScreen(machine, reg.Code)...)
+	e.show(codeScreen(machine, reg.Code, site(e.url)))
 
 	var ch challenge
 	for len(ch.Nonce) == 0 {
@@ -165,7 +167,7 @@ func (e *enroller) run(ctx context.Context, machine Machine) error {
 		}
 	}
 
-	e.show("Código aceito. Comprovando a máquina...")
+	e.show(provingScreen(machine))
 	quote, err := e.quote(ch.Nonce)
 	if err != nil {
 		return fmt.Errorf("o TPM não respondeu: %w", err)
@@ -200,7 +202,9 @@ func (e *enroller) run(ctx context.Context, machine Machine) error {
 	if err := e.apply(ctx, config); err != nil {
 		return fmt.Errorf("o Talos recusou a configuração: %w", err)
 	}
-	e.show("Máquina comprovada. Instalando no disco escolhido...", "Quando ela reiniciar, tire o pendrive.")
+	installing := say("Máquina comprovada. Instalando no disco escolhido", "Não desligue a máquina. Quando ela reiniciar, tire o pendrive.")
+	installing.record = record(machine)
+	e.show(installing)
 	return nil
 }
 

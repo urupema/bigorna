@@ -39,7 +39,7 @@ func newEnroller(t *testing.T, handler http.HandlerFunc, key []byte) (*enroller,
 		url:      server.URL,
 		http:     server.Client(),
 		interval: time.Millisecond,
-		show:     func(lines ...string) { shown = append(shown, strings.Join(lines, "\n")) },
+		show:     func(s screen) { shown = append(shown, s.String()) },
 		quote:    func(nonce []byte) (*QuoteResult, error) { return &QuoteResult{Attest: nonce}, nil },
 		activate: func(blob, secret []byte) ([]byte, error) { return key, nil },
 		apply:    func(_ context.Context, config []byte) error { applied = string(config); return nil },
@@ -168,8 +168,8 @@ func TestOnlyHTTPS(t *testing.T) {
 }
 
 func TestDiskScreenIncludesWWID(t *testing.T) {
-	lines := codeScreen(Machine{Disks: []Disk{{Model: "Disk", WWID: "wwid-1", Size: 1e9}}}, "code")
-	if !strings.Contains(strings.Join(lines, "\n"), "WWID wwid-1") {
+	lines := codeScreen(Machine{Disks: []Disk{{Model: "Disk", WWID: "wwid-1", Size: 1e9}}}, "code", "https://forja.example")
+	if !strings.Contains(lines.String(), "WWID wwid-1") {
 		t.Fatal("the disk's WWID is missing")
 	}
 }
