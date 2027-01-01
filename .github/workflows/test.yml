@@ -1,0 +1,57 @@
+name: test
+
+# Tests the programs, with a software TPM, and builds the ISO with keys made for the run and
+# thrown away. Nothing is published: the Urupema's signing keys never reach the CI.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Format, modules and vet
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go mod tidy -diff
+          go vet ./...
+      - name: go test, with a software TPM
+        env:
+          NODE_ENROLL_SWTPM: 127.0.0.1:2321,127.0.0.1:2322
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq swtpm
+          state=$(mktemp -d)
+          swtpm socket --tpm2 --tpmstate dir="$state" --server type=tcp,port=2321 --ctrl type=tcp,port=2322 --flags startup-clear --daemon
+          go test ./...
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Install talosctl
+        run: bash scripts/install-talosctl.sh
+      - name: Build the ISO, with the installer in it, with throwaway keys
+        run: |
+          keys=$(mktemp -d -p /dev/shm)
+          # The image builder reads only PKCS #1 keys.
+          openssl genrsa -traditional -out "$keys/uki-signing-key.pem" 4096
+          openssl req -x509 -days 1 -subj '/CN=throwaway' -key "$keys/uki-signing-key.pem" -out "$keys/uki-signing-cert.pem"
+          openssl genrsa -traditional -out "$keys/pcr-signing-key.pem" 2048
+          ENROLL_URL=https://enroll.invalid KEYS=$keys image/build.sh "$RUNNER_TEMP/out"
+          test -s "$RUNNER_TEMP/out/metal-amd64-secureboot.iso"
+          jq -e '(.installer | test("@sha256:[0-9a-f]{64}$")) and (.images | length > 0) and .iso.sizeBytes > 300000000' "$RUNNER_TEMP/out/release.json"

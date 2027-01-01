@@ -1,0 +1,33 @@
+# The Talos extension service. Talos starts it without a configuration, before anything is
+# installed. build.sh writes ENROLL_URL.
+name: node-enroll
+container:
+  entrypoint: ./node-enroll
+  environment:
+    - ENROLL_URL=@ENROLL_URL@
+    - SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+  mounts:
+    # The API of Talos: the disks, and applying the configuration.
+    - source: /system/run/machined
+      destination: /system/run/machined
+      type: bind
+      options: [rbind, rw]
+    # The TPM and the screen.
+    - source: /dev
+      destination: /host-dev
+      type: bind
+      options: [rbind, rw]
+    # The firmware's event log.
+    - source: /sys/kernel/security
+      destination: /sys/kernel/security
+      type: bind
+      options: [rbind, ro]
+    - source: /etc/ssl/certs
+      destination: /etc/ssl/certs
+      type: bind
+      options: [rbind, ro]
+depends:
+  - network: [addresses, connectivity]
+  - path: /system/run/machined/machine.sock
+restart: always
+logToConsole: true

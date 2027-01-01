@@ -1,0 +1,9 @@
+version: v1alpha1
+metadata:
+  name: node-enroll
+  version: v1.0.0
+  author: Urupema
+  description: Shows the code that connects this machine to an organization, and proves the machine by its TPM.
+  compatibility:
+    talos:
+      version: ">= v1.14.0"
