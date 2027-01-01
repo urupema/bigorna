@@ -89,6 +89,9 @@ func enroll(ctx context.Context, url string, display func(screen)) error {
 	if err := checkPCRs(tpm); err != nil {
 		return err
 	}
+	if err := checkMeasured(tpm, 0, 1, 2, 3, 4, 5, 6, 7); err != nil {
+		return err
+	}
 
 	e := &enroller{
 		url:      url,

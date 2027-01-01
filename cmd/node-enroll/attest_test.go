@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -50,6 +51,34 @@ func TestATPMWithoutTheSHA256PCRsIsToldSo(t *testing.T) {
 func TestATPMWithTheSHA256PCRsPasses(t *testing.T) {
 	if err := checkPCRs(openSWTPM(t)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// PCR 16 is the one a test may reset.
+func TestAFirmwareThatMeasuresNothingInSHA256IsToldSo(t *testing.T) {
+	tpm := openSWTPM(t)
+	pcr := tpm2.AuthHandle{Handle: tpm2.TPMHandle(16), Auth: tpm2.PasswordAuth(nil)}
+	if _, err := (tpm2.PCRReset{PCRHandle: pcr}).Execute(tpm); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMeasured(tpm, 16); !errors.Is(err, errUnmeasured) {
+		t.Errorf("a PCR at zero: %v", err)
+	}
+	extend := tpm2.PCRExtend{PCRHandle: pcr, Digests: tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{
+		{HashAlg: tpm2.TPMAlgSHA1, Digest: make([]byte, 20)},
+	}}}
+	if _, err := extend.Execute(tpm); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMeasured(tpm, 16); !errors.Is(err, errUnmeasured) {
+		t.Errorf("a PCR measured in SHA-1 alone: %v", err)
+	}
+	extend.Digests.Digests[0] = tpm2.TPMTHA{HashAlg: tpm2.TPMAlgSHA256, Digest: make([]byte, 32)}
+	if _, err := extend.Execute(tpm); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkMeasured(tpm, 16); err != nil {
+		t.Errorf("a measured PCR: %v", err)
 	}
 }
 

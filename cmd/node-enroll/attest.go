@@ -5,6 +5,7 @@ package main
 // returning the secret of the activation, which decrypts the configuration.
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 
@@ -28,6 +29,11 @@ var quotedPCRs = tpm2.TPMLPCRSelection{
 	}},
 }
 
+var (
+	errNoSHA256   = unfit{errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")}
+	errUnmeasured = unfit{errors.New("a BIOS desta máquina não registra o boot em SHA-256, e sem isso o Forja não a aceita: atualize a BIOS ou use outra máquina")}
+)
+
 // checkPCRs tells whether the TPM keeps every quoted PCR. Some firmware leaves only the SHA-1
 // bank on, and the TPM then quotes no PCR, without an error.
 func checkPCRs(tpm transport.TPM) error {
@@ -40,7 +46,7 @@ func checkPCRs(tpm transport.TPM) error {
 		return fmt.Errorf("reading the TPM's PCR banks: %w", err)
 	}
 	if !quotable(banks.PCRSelections) {
-		return unfit{errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")}
+		return errNoSHA256
 	}
 	return nil
 }
@@ -59,6 +65,28 @@ func quotable(banks []tpm2.TPMSPCRSelection) bool {
 		return true
 	}
 	return false
+}
+
+// checkMeasured tells whether the firmware measured the boot into these SHA-256 PCRs. Some
+// measures in SHA-1 alone, even with the SHA-256 bank on, and the PCRs stay at zero. The
+// server refuses such a machine: this only says so before its owner types a code.
+func checkMeasured(tpm transport.TPM, pcrs ...uint) error {
+	for _, pcr := range pcrs {
+		// One at a time: a TPM may answer with fewer than it was asked for.
+		rsp, err := tpm2.PCRRead{PCRSelectionIn: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
+			Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(pcr),
+		}}}}.Execute(tpm)
+		if err != nil {
+			return fmt.Errorf("reading PCR %d: %w", pcr, err)
+		}
+		if len(rsp.PCRValues.Digests) != 1 {
+			return fmt.Errorf("reading PCR %d: the TPM returned %d values", pcr, len(rsp.PCRValues.Digests))
+		}
+		if value := rsp.PCRValues.Digests[0].Buffer; bytes.Equal(value, make([]byte, len(value))) {
+			return errUnmeasured
+		}
+	}
+	return nil
 }
 
 // akTemplate is a restricted ECDSA P-256 signing key. Created as a primary key of the

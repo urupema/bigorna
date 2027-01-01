@@ -24,10 +24,11 @@ func screens(code string) map[string]screen {
 		machine.Disks = append(machine.Disks, Disk{Model: "A disk with quite a long name", WWID: "eui.00000000000000000000000000000001", Size: 1e12})
 	}
 	return map[string]screen{
-		"code":    codeScreen(machine, code, "https://forja.institutourupema.com.br"),
-		"proving": provingScreen(machine),
-		"failure": failureScreen(errors.New("o servidor recusou")),
-		"unfit":   failureScreen(unfit{errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")}),
+		"code":       codeScreen(machine, code, "https://forja.institutourupema.com.br"),
+		"proving":    provingScreen(machine),
+		"failure":    failureScreen(errors.New("o servidor recusou")),
+		"unfit":      failureScreen(errNoSHA256),
+		"unmeasured": failureScreen(errUnmeasured),
 	}
 }
 
