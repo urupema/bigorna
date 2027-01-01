@@ -5,7 +5,23 @@ in its organization's own cluster. It is [Talos](https://www.talos.dev) with a p
 ours, `node-enroll`, which Talos starts before anything is installed. This repository has
 everything of ours that runs on the machine, and what checks its proof.
 
+> **Vai conectar uma máquina ao Forja?** Comece pelos
+> [requisitos e pelo teste do TPM](docs/requisitos.md), em português. O teste leva poucos
+> minutos, não apaga nada e evita descobrir só no fim que a máquina não serve.
+
 **In testing.** The Urupema's signing keys are still to be made, and no official ISO exists.
+The test ISOs in the releases are for the Forja's own tests, and no physical machine has
+finished an installation yet.
+
+## Documentation
+
+| To | Read |
+|---|---|
+| Know whether a machine will do, and prepare it | [Requisitos](docs/requisitos.md) (in Portuguese) |
+| Connect it, follow it and remove it | [The Forja's guide](https://forja.institutourupema.com.br/docs/guias/nos/) (in Portuguese) |
+| Know what the machine sends, and what its proof holds | [How it works](docs/how-it-works.md) |
+| Check that an official ISO is this code | [Check an official ISO](docs/check-the-iso.md) |
+| Change the code or build an ISO | [Build and test](docs/build.md) |
 
 ## What happens on the machine
 
@@ -17,7 +33,7 @@ everything of ours that runs on the machine, and what checks its proof.
 5. The installed machine opens one HTTPS connection to its organization's cluster
    (`node-link`), and accepts none from the network it is on.
 
-It takes a TPM 2.0 with its SHA-256 PCRs on, Secure Boot, and a wired network.
+Not every machine will do: see [what it takes](docs/requisitos.md).
 
 ![The screen of the ISO, with the code, a QR code of the Forja's address and three steps](docs/screen.png)
 
@@ -30,109 +46,9 @@ It takes a TPM 2.0 with its SHA-256 PCRs on, Secure Boot, and a wired network.
 | [`machine/machine.yaml`](machine/machine.yaml) | The Talos configuration a machine gets: what it runs and what it lets in |
 | [`verify`](verify) | What decides whether a proof holds |
 | [`image`](image) | `build.sh`, which builds the ISO and the Talos it installs, and what goes in them |
-| [`cmd/bigorna`](cmd/bigorna), [`compare`](compare) | `bigorna compare`, which [checks an official ISO](#check-an-official-iso), and `bigorna measure`, the PCR 11 values of an image |
+| [`cmd/bigorna`](cmd/bigorna), [`compare`](compare) | `bigorna compare`, which [checks an official ISO](docs/check-the-iso.md), and `bigorna measure`, the PCR 11 values of an image |
 
 The server that answers the machine, the clusters and the signing keys are not here.
-
-## The calls
-
-Every call is a JSON `POST` over HTTPS, under the `ENROLL_URL` the ISO is built with.
-Redirects are refused, so what the machine sends stays at that address.
-
-| Call | The machine sends | The server answers |
-|---|---|---|
-| `/codes` | Manufacturer, model, serial number, UUID, and each disk's model, size, serial number and WWID | `id`, a secret of this boot, and `code`, for the screen |
-| `/challenge`, repeated | `id` | `nonce`, once the owner has typed the code and picked the disk; empty before |
-| `/proof` | `id` and the TPM's quote over the nonce, with the firmware's event log | A random activation challenge sealed to the TPM, in the same envelope as a configuration |
-| `/activation` | `id` and the decrypted challenge in `activation` (hex) | The configuration in AES-256-GCM, with `id` as the associated data, and its key sealed to that TPM |
-
-A `4xx` ends the code, with the reason in `detail`, in Portuguese, for the screen; the
-machine then asks for a new one. After any other failure it repeats the call.
-
-## What the proof holds
-
-- **The machine has a physical TPM**: its endorsement key has a certificate of a TPM
-  manufacturer.
-- **It booted this ISO.** The boot stub measures into PCR 11 every part of the image, our
-  program and the embedded configuration included, so the value is computed from the image
-  alone (`bigorna measure`). The image has two boot entries, and only the main one is
-  accepted.
-- **Secure Boot was on**, and everything booted is signed by the Urupema's key.
-- **It answers this challenge.** The server takes each nonce once.
-
-## Why it is this way
-
-- **Our own program.** Talos's own enrollment sends no disks, so nobody could pick one, and
-  it downloads the configuration as soon as the code is accepted, before any proof.
-- **The disk goes by its serial number or WWID.** `nvme0n1` can be another disk on the next
-  boot. A disk with neither is not offered, nor is the USB stick.
-- **The image closes every port.** Without a configuration, Talos accepts one from anyone on
-  the machine's network, on port 50000. The embedded configuration
-  ([`image/node-enroll/network.yaml`](image/node-enroll/network.yaml)) blocks it.
-- **The installer goes in the ISO**, as Talos's image cache, so that a machine needs no
-  registry to install. The cache is not measured: the configuration names the installer by
-  its digest.
-- **The machine also takes Microsoft's certificates.** The firmware of most video cards is
-  signed with them, and without them the screen may show nothing. Another system Microsoft
-  signed may then boot on the machine, and it gets nothing: the proof refuses it, and the
-  disk opens only to a boot the Urupema signed (PCRs 7 and 11).
-- **"Reset system disk" stays in the ISO's boot menu.** Talos's image builder always adds it.
-  Whoever is at the machine can wipe its disk anyway, and a machine booted from it is refused.
-
-## Check an official ISO
-
-Anyone can check that an official ISO is what this repository builds, without the Urupema's
-keys: build your own from the same commit, signed with keys you make, and compare the two.
-It takes Linux on amd64, Docker, Go, talosctl of the version of Talos in [`go.mod`](go.mod),
-and port 5000 free.
-
-```sh
-keys=$(scripts/throwaway-keys.sh)
-ENROLL_URL=https://forja.institutourupema.com.br/enroll KEYS=$keys image/build.sh mine
-go run ./cmd/bigorna compare --signer signer.pem official.iso mine/metal-amd64-secureboot.iso
-```
-
-`signer.pem` is the Urupema's certificate. Take it from where the Urupema publishes it, not
-from whoever gave you the ISO.
-
-It reads the two ISOs by itself, both file systems of each, and follows the installer inside
-them down to each file. Everything must be equal, but for:
-
-- **the signatures**, which must be the signer's over each program;
-- **the signer's certificate**, where the ISO enrolls it; the others must be the same;
-- **the key of the PCR signatures**, one in the whole ISO, and what it signs.
-
-A file that only one of them has, or bytes that belong to no file, fail too.
-
-**What it does not tell:**
-
-- That this code is safe: that is for whoever reads it.
-- What is inside Talos. Its images come as their makers publish them, held by their digests
-  in [`image/build.sh`](image/build.sh).
-- What is in the spare fields of the file systems, such as dates and permissions, and of the
-  signatures. Nothing that runs is there.
-
-## Build and test
-
-```sh
-go test ./...
-```
-
-Everything the build takes is held by a version or a digest. To change the version of
-Talos, change it in `go.mod` with the digests of its images in `image/build.sh`.
-
-The tests of the TPM run against a software one, [swtpm](https://github.com/stefanberger/swtpm),
-when `NODE_ENROLL_SWTPM` names it; [the CI](.github/workflows/test.yml) shows how. It also
-builds the ISO on two machines, with keys made for each and thrown away, and compares them.
-
-The screens are drawn with the characters of Linux's text console, which are made for each of
-them ([`cmd/node-enroll/console.go`](cmd/node-enroll/console.go)). The logo and the letters
-come from [the brand](https://urupema.github.io/marca/), by
-[`art/make.py`](cmd/node-enroll/art/make.py).
-
-To build the ISO, [`image/build.sh`](image/build.sh) says what it takes, and
-[`image/VERSION`](image/VERSION) is the version the screen shows. Besides the ISO, it
-writes `release.json` and `signer.pem`, what a server must know of it.
 
 ## License
 
