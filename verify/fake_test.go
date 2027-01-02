@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -63,11 +64,11 @@ func (f *fakeTPM) sign(attest []byte) []byte {
 	})})
 }
 
-func attestOf(nonce, digest, pcrs []byte) []byte {
+func attestOf(nonce, digest []byte, pcrs []tpm2.TPMSPCRSelection) []byte {
 	return tpm2.Marshal(tpm2.TPMSAttest{
 		Magic: tpm2.TPMGeneratedValue, Type: tpm2.TPMSTAttestQuote, ExtraData: tpm2.TPM2BData{Buffer: nonce},
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
-			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: pcrs}}},
+			PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: pcrs},
 			PCRDigest: tpm2.TPM2BDigest{Buffer: digest},
 		}),
 	})
@@ -80,10 +81,9 @@ func (f *fakeTPM) evidence(nonce []byte, log []testEvent, image []byte, certific
 }
 
 // quoting is the same for a TPM whose PCRs 0-7 are pcrs, whatever the log says.
-func (f *fakeTPM) quoting(nonce []byte, pcrs [8][]byte, log []testEvent, image []byte, certificate []byte) Evidence {
+func (f *fakeTPM) quoting(nonce []byte, pcrs firmwarePCRs, log []testEvent, image []byte, certificate []byte) Evidence {
 	raw := buildLog(log)
-	digest := sha256.Sum256(append(bytes.Join(pcrs[:], nil), image...))
-	attest := attestOf(nonce, digest[:], quotedPCRs)
+	attest := attestOf(nonce, pcrs.digest(image), quotedPCRs)
 	return Evidence{
 		EKCertificate: certificate, EKPublic: tpm2.Marshal(tpm2.New2B(f.ekPublic)), AKPublic: tpm2.Marshal(tpm2.New2B(f.akPublic)),
 		Attest: attest, Signature: f.sign(attest), EventLog: raw,
@@ -121,7 +121,8 @@ func (m *maker) certify(ek *rsa.PublicKey) []byte {
 type testEvent struct {
 	pcr, kind uint32
 	data      []byte
-	digest    []byte // The hash of data when nil.
+	sha256    []byte // The hash of data when nil.
+	sha1      []byte // The same.
 }
 
 func buildLog(events []testEvent) []byte {
@@ -133,15 +134,17 @@ func buildLog(events []testEvent) []byte {
 			}
 		}
 	}
-	spec := append([]byte("Spec ID Event03\x00"), 0, 0, 0, 0, 0, 2, 0, 2, 1, 0, 0, 0, 0x0b, 0, 32, 0, 0)
+	spec := append([]byte("Spec ID Event03\x00"), 0, 0, 0, 0, 0, 2, 0, 2, 2, 0, 0, 0, 0x04, 0, 20, 0, 0x0b, 0, 32, 0, 0)
 	le(uint32(0), uint32(evNoAction), make([]byte, 20), uint32(len(spec)), spec)
 	for _, e := range events {
-		digest := e.digest
-		if digest == nil {
-			sum := sha256.Sum256(e.data)
-			digest = sum[:]
+		first, second := sha1.Sum(e.data), sha256.Sum256(e.data)
+		if e.sha1 != nil {
+			copy(first[:], e.sha1)
 		}
-		le(e.pcr, e.kind, uint32(1), uint16(algSHA256), digest, uint32(len(e.data)), e.data)
+		if e.sha256 != nil {
+			copy(second[:], e.sha256)
+		}
+		le(e.pcr, e.kind, uint32(2), uint16(0x04), first, uint16(0x0b), second, uint32(len(e.data)), e.data)
 	}
 	return out.Bytes()
 }

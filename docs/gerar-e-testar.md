@@ -7,8 +7,9 @@ go test ./...
 ```
 
 Os testes do TPM rodam com um TPM em software, o
-[swtpm](https://github.com/stefanberger/swtpm), quando `NODE_ENROLL_SWTPM` indica onde ele
-está; [o CI](../.github/workflows/test.yml) mostra como. O CI também gera a ISO em duas
+[swtpm](https://github.com/stefanberger/swtpm). Os de `verify` iniciam um, se ele estiver
+instalado. Os de `cmd/node-enroll` usam o que `NODE_ENROLL_SWTPM` indica;
+[o CI](../.github/workflows/test.yml) mostra como. O CI também gera a ISO em duas
 máquinas, com chaves criadas para cada uma e descartadas, e compara as duas.
 
 ## Gerar a ISO

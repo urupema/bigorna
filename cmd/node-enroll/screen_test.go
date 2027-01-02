@@ -27,8 +27,10 @@ func screens(code string) map[string]screen {
 		"code":    codeScreen(machine, code, "https://forja.institutourupema.com.br"),
 		"proving": provingScreen(machine),
 		"failure": failureScreen(errors.New("o servidor recusou")),
-		"unfit":   failureScreen(unfit{errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")}),
-		"defect":  failureScreen(unfit{errors.New("a BIOS desta máquina não registra o boot inteiro em SHA-256: atualize a BIOS ou use outra máquina")}),
+		"unfit":   failureScreen(bankOff("SHA-256")),
+		"unfit1":  failureScreen(bankOff("SHA-1")),
+		"defect1": failureScreen(bankUnmeasured("SHA-1")),
+		"defect":  failureScreen(bankUnmeasured("SHA-256")),
 	}
 }
 

@@ -12,7 +12,7 @@ está no [guia do Forja](https://forja.institutourupema.com.br/docs/guias/nos/).
 |---|---|
 | **Máquina física, de 64 bits** | Processador Intel ou AMD (x86-64). Máquina virtual é recusada, e ARM não funciona |
 | **TPM 2.0 do fabricante** | Pode ser um chip ou parte do processador, com nomes como Intel PTT e AMD fTPM. TPM 1.2 não serve |
-| **Boot registrado em SHA-256** | Ter TPM 2.0 não garante isso: [teste antes](#teste-o-tpm-antes) |
+| **Boot registrado em SHA-256 e em SHA-1** | Ter TPM 2.0 não garante isso: [teste antes](#teste-o-tpm-antes) |
 | **Secure Boot que aceite chaves novas** | A BIOS (UEFI) precisa deixar apagar as chaves atuais, o chamado Setup Mode |
 | **Internet por cabo** | A ISO não usa Wi-Fi. A rede precisa dar o endereço sozinha (DHCP) |
 | **Um disco que possa ser apagado** | Ele precisa informar um número de série ou WWID, senão não aparece na lista |
@@ -36,9 +36,10 @@ Ainda não medimos o mínimo de memória, de processador e de tamanho de disco.
 
 ## Teste o TPM antes
 
-Algumas máquinas têm TPM 2.0, mas a BIOS registra o boot só em SHA-1, um padrão antigo. O
-Forja precisa do registro em SHA-256 para saber que a máquina ligou com a ISO certa e com o
-Secure Boot ativado. Sem isso, ela é recusada.
+O Forja precisa do registro do boot em dois padrões, SHA-256 e SHA-1, para saber que a
+máquina ligou com a ISO certa e com o Secure Boot ativado. Algumas máquinas têm TPM 2.0, mas
+a BIOS registra o boot só em SHA-1, o mais antigo. Outras vêm com o SHA-1 desligado. Se faltar
+um dos dois, a máquina é recusada.
 
 O teste não muda nada na máquina:
 
@@ -49,15 +50,17 @@ O teste não muda nada na máquina:
    ```sh
    cat /sys/class/tpm/tpm0/tpm_version_major
    grep . /sys/class/tpm/tpm0/pcr-sha256/{0,1,2,3,4,5,6,7}
+   grep . /sys/class/tpm/tpm0/pcr-sha1/{0,1,2,3,4,5,6,7}
    ```
 
 3. Compare o resultado:
 
 | O que apareceu | O que significa |
 |---|---|
-| `2` e 8 códigos, **nenhum só com zeros** | A máquina passou neste teste. Confira os outros requisitos |
-| `2` e 8 códigos, **algum só com zeros** | O SHA-256 está ligado, mas a BIOS não registra o boot inteiro nele. **A máquina não serve**, a não ser que uma atualização da BIOS corrija isso |
+| `2`, 8 códigos em `pcr-sha256` e 8 em `pcr-sha1`, **nenhum só com zeros** | A máquina passou neste teste. Confira os outros requisitos |
+| `2` e 16 códigos, **algum só com zeros** | O padrão está ligado, mas a BIOS não registra o boot inteiro nele. **A máquina não serve**, a não ser que uma atualização da BIOS corrija isso |
 | `2` e um erro em `pcr-sha256` | O SHA-256 está desligado. Veja [abaixo](#o-sha-256-está-desligado) |
+| `2` e um erro em `pcr-sha1` | O SHA-1 está desligado. Ligue-o do [mesmo jeito](#o-sha-256-está-desligado) |
 | `1` | O TPM é 1.2. Veja se a BIOS permite mudar para 2.0. Se não, a máquina não serve |
 | Erro também no primeiro comando | O Linux não achou um TPM. Ative-o na BIOS e repita |
 
@@ -68,6 +71,9 @@ O teste não muda nada na máquina:
 2. Se não houver, atualize a BIOS pelo site do fabricante e procure de novo.
 3. Repita o teste. **Não basta a pasta `pcr-sha256` aparecer:** os 8 códigos precisam estar
    preenchidos.
+
+Para o SHA-1, os passos são os mesmos, com a pasta `pcr-sha1`. Os dois precisam ficar ligados
+ao mesmo tempo: se a BIOS só deixa escolher um, a máquina não serve.
 
 Se nada disso resolver, use outra máquina. Não recomendamos modificar a BIOS: isso pode
 inutilizar a máquina.
@@ -110,10 +116,11 @@ Até a tela dizer **"Máquina comprovada"**, nada foi instalado e nenhum disco f
 | A máquina ignora o pendrive e abre outro sistema ou o assistente do fabricante | As chaves da ISO podem não estar gravadas. Repita a [preparação da BIOS](#prepare-a-bios) |
 | "a máquina não tem um TPM 2.0 ligado" | Ative o TPM na BIOS |
 | "o TPM desta máquina está sem SHA-256" | Veja [o SHA-256 está desligado](#o-sha-256-está-desligado) |
-| "a BIOS desta máquina não registra o boot inteiro em SHA-256" | Atualize a BIOS e repita o [teste](#teste-o-tpm-antes). Se não resolver, use outra máquina |
+| "o TPM desta máquina está sem SHA-1" | Ligue o SHA-1, [do mesmo jeito que o SHA-256](#o-sha-256-está-desligado), e deixe os dois ligados |
+| "a BIOS desta máquina não registra o boot inteiro em SHA-256", ou em SHA-1 | Atualize a BIOS e repita o [teste](#teste-o-tpm-antes). Se não resolver, use outra máquina |
 | "Falando com o Forja" não some | Confira o cabo de rede, a internet e se a rede libera o endereço do Forja |
 | "nenhum disco foi encontrado além do pendrive" | Confira se a BIOS mostra o disco. Um disco sem número de série nem WWID não serve |
-| O código aparece, mas o Forja recusa a máquina | Veja o motivo no [guia do Forja](https://forja.institutourupema.com.br/docs/guias/nos/#acompanhar). Se for a prova do TPM, faça o [teste dos 8 códigos](#teste-o-tpm-antes) |
+| O código aparece, mas o Forja recusa a máquina | Veja o motivo no [guia do Forja](https://forja.institutourupema.com.br/docs/guias/nos/#acompanhar). Se for a prova do TPM, faça o [teste do TPM](#teste-o-tpm-antes) |
 
 Para relatar um problema, abra uma
 [issue](https://github.com/urupema/bigorna/issues) com o modelo da máquina, a versão da BIOS

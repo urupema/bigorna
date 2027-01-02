@@ -21,16 +21,29 @@ const ekCertIndex = tpm2.TPMHandle(0x01C00002)
 const nvChunk = 512
 
 // quotedPCRs are the PCRs the firmware measures the boot into (0-7) and the one the image
-// is measured into (11), in the SHA-256 bank.
+// is measured into (11), in the SHA-256 bank, and the firmware's again in the SHA-1 bank: some
+// firmware measures only into SHA-1, and the server then still sees what booted. The server
+// takes these, in this order, and no others (quotedPCRs of verify).
 var quotedPCRs = tpm2.TPMLPCRSelection{
-	PCRSelections: []tpm2.TPMSPCRSelection{{
-		Hash:      tpm2.TPMAlgSHA256,
-		PCRSelect: tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7, 11),
-	}},
+	PCRSelections: []tpm2.TPMSPCRSelection{
+		{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7, 11)},
+		{Hash: tpm2.TPMAlgSHA1, PCRSelect: tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7)},
+	},
 }
 
-// checkPCRs tells whether the TPM keeps every quoted PCR. Some firmware leaves only the SHA-1
-// bank on, and the TPM then quotes no PCR, without an error.
+// bankNames are the quoted banks as the screen says them.
+var bankNames = map[tpm2.TPMAlgID]string{tpm2.TPMAlgSHA256: "SHA-256", tpm2.TPMAlgSHA1: "SHA-1"}
+
+func bankOff(bank string) error {
+	return unfit{fmt.Errorf("o TPM desta máquina está sem %[1]s: ligue o %[1]s do TPM na BIOS ou atualize a BIOS", bank)}
+}
+
+func bankUnmeasured(bank string) error {
+	return unfit{fmt.Errorf("a BIOS desta máquina não registra o boot inteiro em %s: atualize a BIOS ou use outra máquina", bank)}
+}
+
+// checkPCRs tells whether the TPM keeps every quoted PCR. Some firmware leaves only one bank
+// on, and the TPM then quotes no PCR of the other, without an error.
 func checkPCRs(tpm transport.TPM) error {
 	rsp, err := tpm2.GetCapability{Capability: tpm2.TPMCapPCRs, PropertyCount: 1}.Execute(tpm)
 	if err != nil {
@@ -40,14 +53,15 @@ func checkPCRs(tpm transport.TPM) error {
 	if err != nil {
 		return fmt.Errorf("reading the TPM's PCR banks: %w", err)
 	}
-	if !quotable(banks.PCRSelections) {
-		return unfit{errors.New("o TPM desta máquina está sem SHA-256: ligue o SHA-256 do TPM na BIOS ou atualize a BIOS")}
+	for _, want := range quotedPCRs.PCRSelections {
+		if !quotable(banks.PCRSelections, want) {
+			return bankOff(bankNames[want.Hash])
+		}
 	}
 	return nil
 }
 
-func quotable(banks []tpm2.TPMSPCRSelection) bool {
-	want := quotedPCRs.PCRSelections[0]
+func quotable(banks []tpm2.TPMSPCRSelection, want tpm2.TPMSPCRSelection) bool {
 	for _, bank := range banks {
 		if bank.Hash != want.Hash || len(bank.PCRSelect) < len(want.PCRSelect) {
 			continue
@@ -62,24 +76,33 @@ func quotable(banks []tpm2.TPMSPCRSelection) bool {
 	return false
 }
 
-// checkMeasured tells whether the firmware measured the boot into every SHA-256 PCR of 0-7.
-// Some firmware keeps the bank on and measures only into SHA-1. Whatever boots there can
-// extend the PCRs left alone to look like any boot (CVE-2021-42299), and the server cannot
-// tell, so a machine that booted this ISO stops here.
+// checkMeasured tells whether the firmware measured the boot into every PCR of 0-7, in both
+// banks. Whatever boots can extend the PCRs the firmware leaves alone to look like any boot
+// (CVE-2021-42299), and the server cannot tell when it leaves both banks, so a machine that
+// booted this ISO stops here.
 func checkMeasured(tpm transport.TPM) error {
+	for _, bank := range quotedPCRs.PCRSelections {
+		if err := checkBankMeasured(tpm, bank.Hash); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkBankMeasured(tpm transport.TPM, bank tpm2.TPMAlgID) error {
 	for pcr := range uint(8) {
 		// One at a time: a TPM may answer fewer PCRs than it was asked for.
 		rsp, err := tpm2.PCRRead{PCRSelectionIn: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
-			Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(pcr),
+			Hash: bank, PCRSelect: tpm2.PCClientCompatible.PCRs(pcr),
 		}}}}.Execute(tpm)
 		if err != nil {
-			return fmt.Errorf("reading PCR %d: %w", pcr, err)
+			return fmt.Errorf("reading the %s PCR %d: %w", bankNames[bank], pcr, err)
 		}
 		if len(rsp.PCRValues.Digests) != 1 {
-			return fmt.Errorf("reading PCR %d: the TPM answered %d values", pcr, len(rsp.PCRValues.Digests))
+			return fmt.Errorf("reading the %s PCR %d: the TPM answered %d values", bankNames[bank], pcr, len(rsp.PCRValues.Digests))
 		}
 		if !extended(rsp.PCRValues.Digests[0].Buffer) {
-			return unfit{errors.New("a BIOS desta máquina não registra o boot inteiro em SHA-256: atualize a BIOS ou use outra máquina")}
+			return bankUnmeasured(bankNames[bank])
 		}
 	}
 	return nil

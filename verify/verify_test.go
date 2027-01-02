@@ -65,7 +65,16 @@ func TestRefusals(t *testing.T) {
 	}
 	boot := func(events []testEvent) Evidence { return tpm.evidence(nonce, events, image, cert) }
 	lying := authority(signer)
-	lying.digest = make([]byte, 32)
+	lying.sha256 = make([]byte, 32)
+	lyingInSHA1 := authority(signer)
+	lyingInSHA1.sha1 = make([]byte, 20)
+	quoting := func(pcrs ...tpm2.TPMSPCRSelection) Evidence {
+		e := good()
+		replayed := must(parseEventLog(e.EventLog)).replay()
+		e.Attest = attestOf(nonce, replayed.digest(image), pcrs)
+		e.Signature = tpm.sign(e.Attest)
+		return e
+	}
 	other := newFakeTPM()
 	resign := func(change func(*tpm2.TPMSAttest)) Evidence {
 		e := good()
@@ -100,6 +109,7 @@ func TestRefusals(t *testing.T) {
 		"a VM given the TPM of its host":        {boot(append(goodBoot(signer), separators()...)), ProofFailed, "2 separators"},
 		"a log without its end":                 {boot(goodBoot(signer)[:5]), ProofFailed, "0 separators"},
 		"an event that measures something else": {boot(replace(authority(signer), lying)), ProofFailed, "does not measure its own data"},
+		"one that does in SHA-1":                {boot(replace(authority(signer), lyingInSHA1)), ProofFailed, "its own data in SHA-1"},
 		"no boot application":                   {boot(without(evEFIBootServicesApplication)), ProofFailed, "no boot application"},
 		"a log that is not the TPM's":           {edit(func(e *Evidence) { e.EventLog = buildLog(append(goodBoot(signer), testEvent{pcr: 1, kind: 1})) }), UnknownImage, "PCRs the TPM quoted"},
 		"a truncated log":                       {edit(func(e *Evidence) { e.EventLog = e.EventLog[:len(e.EventLog)-1] }), ProofFailed, "truncated"},
@@ -108,10 +118,12 @@ func TestRefusals(t *testing.T) {
 		"a quote another key signed":            {edit(func(e *Evidence) { e.Signature = other.sign(e.Attest) }), ProofFailed, "not signed by the AK"},
 		"a quote altered":                       {edit(func(e *Evidence) { e.Attest[len(e.Attest)-1] ^= 1 }), ProofFailed, "not signed by the AK"},
 		"a quote a TPM did not make":            {resign(func(a *tpm2.TPMSAttest) { a.Magic = 1 }), ProofFailed, "not a quote"},
-		"a quote without the image's PCR": {edit(func(e *Evidence) {
-			e.Attest = attestOf(nonce, make([]byte, 32), tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7))
-			e.Signature = tpm.sign(e.Attest)
-		}), ProofFailed, "not of the SHA-256 PCRs"},
+		"a quote without the image's PCR":       {quoting(tpm2.TPMSPCRSelection{Hash: tpm2.TPMAlgSHA256, PCRSelect: quotedPCRs[1].PCRSelect}, quotedPCRs[1]), ProofFailed, "not of the SHA-256 PCRs"},
+		"a quote without SHA-1":                 {quoting(quotedPCRs[0]), ProofFailed, "and the SHA-1 PCRs 0-7"},
+		"a quote with SHA-1 off":                {quoting(quotedPCRs[0], tpm2.TPMSPCRSelection{Hash: tpm2.TPMAlgSHA1, PCRSelect: make([]byte, 3)}), ProofFailed, "and the SHA-1 PCRs 0-7"},
+		"a log without SHA-1": {edit(func(e *Evidence) {
+			e.EventLog = bytes.Replace(e.EventLog, []byte{0x04, 0, 20, 0}, []byte{0x0c, 0, 48, 0}, 1)
+		}), ProofFailed, "no SHA-1 bank"},
 		"an AK that signs anything":     {edit(func(e *Evidence) { e.AKPublic = key(func(a *tpm2.TPMAObject) { a.Restricted = false }) }), ProofFailed, "not a restricted signing key"},
 		"an AK that leaves its TPM":     {edit(func(e *Evidence) { e.AKPublic = key(func(a *tpm2.TPMAObject) { a.FixedTPM = false }) }), ProofFailed, "not a restricted signing key"},
 		"an AK that is the EK":          {edit(func(e *Evidence) { e.AKPublic = e.EKPublic }), ProofFailed, "not a restricted signing key"},
@@ -130,49 +142,6 @@ func TestRefusals(t *testing.T) {
 	}
 	if _, err := verifier(t).Verify(context.Background(), tpm.evidence(nil, goodBoot(signer), image, cert), nil); err == nil {
 		t.Error("an empty challenge was answered")
-	}
-}
-
-// Firmware that leaves SHA-256 PCRs alone (TPM Carte Blanche, CVE-2021-42299), and logs the
-// boot all the same.
-func TestAFirmwareThatLeavesPCRsUnmeasuredIsRefusedByItsName(t *testing.T) {
-	log := must(parseEventLog(buildLog(goodBoot(signer))))
-	onlyPCR0 := log.start()
-	onlyPCR0[0] = log.replay()[0]
-	allButPCR7 := log.replay()
-	allButPCR7[7] = log.start()[7]
-	for name, test := range map[string]struct {
-		pcrs  [8][]byte
-		image []byte
-	}{
-		"none measured":           {log.start(), image},
-		"none, nor the image":     {log.start(), make([]byte, 32)},
-		"only PCR 0, as a laptop": {onlyPCR0, image},
-		"all but PCR 7":           {allButPCR7, image},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := verifier(t).Verify(context.Background(), tpm.quoting(nonce, test.pcrs, goodBoot(signer), test.image, cert), nonce)
-			var refusal *Refusal
-			if !errors.As(err, &refusal) || refusal.Reason != ProofFailed || !strings.Contains(refusal.Detail, "does not measure the whole boot") {
-				t.Errorf("err = %#v", err)
-			}
-		})
-	}
-}
-
-// What Verify cannot refuse, on the same firmware: another system extends the PCRs, left at
-// their start, with the digests of a genuine log, and PCR 11 with the image's public value. If
-// this test fails because the forgery is refused, the limit in Verify's comment is gone.
-func TestAForgeryOnAFirmwareThatMeasuresNothingIsAKnownLimit(t *testing.T) {
-	log := must(parseEventLog(buildLog(goodBoot(signer))))
-	pcrs := log.start()
-	for _, e := range log.events {
-		if e.kind != evNoAction {
-			pcrs[e.pcr] = extend(pcrs[e.pcr], e.digest)
-		}
-	}
-	if _, err := verifier(t).Verify(context.Background(), tpm.quoting(nonce, pcrs, goodBoot(signer), image, cert), nonce); err != nil {
-		t.Errorf("the forgery is refused now: %v", err)
 	}
 }
 

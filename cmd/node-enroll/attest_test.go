@@ -30,25 +30,34 @@ func openSWTPM(t *testing.T) transport.TPM {
 	return tpm
 }
 
-func TestATPMWithoutTheSHA256PCRsIsToldSo(t *testing.T) {
-	all, none := []byte{0xff, 0xff, 0xff}, []byte{0, 0, 0}
-	sha1 := tpm2.TPMSPCRSelection{Hash: tpm2.TPMAlgSHA1, PCRSelect: all}
+func TestABankIsQuotableOnlyWithEveryPCROfTheProof(t *testing.T) {
+	bank := func(hash tpm2.TPMAlgID, pcrs ...byte) tpm2.TPMSPCRSelection {
+		return tpm2.TPMSPCRSelection{Hash: hash, PCRSelect: pcrs}
+	}
+	sha256, sha1 := bank(tpm2.TPMAlgSHA256, 0xff, 0xff, 0xff), bank(tpm2.TPMAlgSHA1, 0xff, 0xff, 0xff)
 	for name, test := range map[string]struct {
-		banks []tpm2.TPMSPCRSelection
-		want  bool
+		banks              []tpm2.TPMSPCRSelection
+		hasSHA256, hasSHA1 bool
 	}{
-		"both banks":       {[]tpm2.TPMSPCRSelection{sha1, {Hash: tpm2.TPMAlgSHA256, PCRSelect: all}}, true},
-		"SHA-256 is empty": {[]tpm2.TPMSPCRSelection{sha1, {Hash: tpm2.TPMAlgSHA256, PCRSelect: none}}, false},
-		"only SHA-1":       {[]tpm2.TPMSPCRSelection{sha1}, false},
-		"no PCR 11":        {[]tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: []byte{0xff, 0xf7, 0xff}}}, false},
+		"both banks":          {[]tpm2.TPMSPCRSelection{sha1, sha256}, true, true},
+		"SHA-256 is empty":    {[]tpm2.TPMSPCRSelection{sha1, bank(tpm2.TPMAlgSHA256, 0, 0, 0)}, false, true},
+		"SHA-1 is empty":      {[]tpm2.TPMSPCRSelection{bank(tpm2.TPMAlgSHA1, 0, 0, 0), sha256}, true, false},
+		"only SHA-1":          {[]tpm2.TPMSPCRSelection{sha1}, false, true},
+		"only SHA-256":        {[]tpm2.TPMSPCRSelection{sha256}, true, false},
+		"no SHA-256 PCR 11":   {[]tpm2.TPMSPCRSelection{sha1, bank(tpm2.TPMAlgSHA256, 0xff, 0xf7, 0xff)}, false, true},
+		"no SHA-1 PCR 7":      {[]tpm2.TPMSPCRSelection{bank(tpm2.TPMAlgSHA1, 0x7f, 0xff, 0xff), sha256}, true, false},
+		"only PCRs 0-7 SHA-1": {[]tpm2.TPMSPCRSelection{bank(tpm2.TPMAlgSHA1, 0xff, 0, 0), sha256}, true, true},
 	} {
-		if got := quotable(test.banks); got != test.want {
-			t.Errorf("%s: %v", name, got)
+		if got := quotable(test.banks, quotedPCRs.PCRSelections[0]); got != test.hasSHA256 {
+			t.Errorf("%s: SHA-256 %v", name, got)
+		}
+		if got := quotable(test.banks, quotedPCRs.PCRSelections[1]); got != test.hasSHA1 {
+			t.Errorf("%s: SHA-1 %v", name, got)
 		}
 	}
 }
 
-func TestATPMWithTheSHA256PCRsPasses(t *testing.T) {
+func TestATPMWithBothBanksPasses(t *testing.T) {
 	if err := checkPCRs(openSWTPM(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -71,15 +80,21 @@ func TestAPCRThatLeftItsStartIsExtended(t *testing.T) {
 // The software TPM has no firmware, so its PCRs 0-7 start as such a machine leaves them.
 func TestAFirmwareThatLeavesAPCRUnmeasuredIsToldSo(t *testing.T) {
 	tpm := openSWTPM(t)
-	for pcr := range tpm2.TPMHandle(8) {
-		if err := checkMeasured(tpm); !errors.As(err, &unfit{}) {
-			t.Fatalf("with PCRs %d-7 unmeasured: %v", pcr, err)
-		}
-		if _, err := (tpm2.PCRExtend{
-			PCRHandle: tpm2.AuthHandle{Handle: pcr, Auth: tpm2.PasswordAuth(nil)},
-			Digests:   tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: tpm2.TPMAlgSHA256, Digest: bytes.Repeat([]byte{1}, 32)}}},
-		}).Execute(tpm); err != nil {
-			t.Fatal(err)
+	for _, bank := range []struct {
+		hash tpm2.TPMAlgID
+		name string
+		size int
+	}{{tpm2.TPMAlgSHA256, "em SHA-256", 32}, {tpm2.TPMAlgSHA1, "em SHA-1", 20}} {
+		for pcr := range tpm2.TPMHandle(8) {
+			if err := checkMeasured(tpm); !errors.As(err, &unfit{}) || !strings.Contains(err.Error(), bank.name) {
+				t.Fatalf("with PCRs %d-7 unmeasured %s: %v", pcr, bank.name, err)
+			}
+			if _, err := (tpm2.PCRExtend{
+				PCRHandle: tpm2.AuthHandle{Handle: pcr, Auth: tpm2.PasswordAuth(nil)},
+				Digests:   tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: bank.hash, Digest: bytes.Repeat([]byte{1}, bank.size)}}},
+			}).Execute(tpm); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := checkMeasured(tpm); err != nil {
@@ -101,7 +116,7 @@ func TestTheProofQuotesTheImageAndOpensWhatIsSealedToItsTPM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(attest.ExtraData.Buffer, []byte("nonce")) || !bytes.Equal(info.PCRSelect.PCRSelections[0].PCRSelect, tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7, 11)) {
+	if !bytes.Equal(attest.ExtraData.Buffer, []byte("nonce")) || !bytes.Equal(tpm2.Marshal(info.PCRSelect), tpm2.Marshal(quotedPCRs)) {
 		t.Errorf("quoted %+v", info.PCRSelect)
 	}
 
