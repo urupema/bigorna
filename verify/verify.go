@@ -69,8 +69,12 @@ type Machine struct {
 // TPM is the fingerprint of the EK public key, which names the TPM.
 func (m *Machine) TPM() string { return m.fingerprint }
 
-// quotedPCRs are those of node-enroll: the firmware's and the image's.
-var quotedPCRs = tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7, 11)
+// quotedPCRs are those of node-enroll: the firmware's (0-7) in each of firmwareBanks, and the
+// image's (11).
+var quotedPCRs = []tpm2.TPMSPCRSelection{
+	{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7, 11)},
+	{Hash: tpm2.TPMAlgSHA1, PCRSelect: tpm2.PCClientCompatible.PCRs(0, 1, 2, 3, 4, 5, 6, 7)},
+}
 
 func readPublic(raw []byte, what string) (*tpm2.TPMTPublic, error) {
 	public, err := tpm2.Unmarshal[tpm2.TPM2BPublic](raw)
@@ -178,9 +182,11 @@ func readQuote(e Evidence, ak *ecdsa.PublicKey, nonce []byte) ([]byte, error) {
 	if err != nil {
 		return nil, refuse(ProofFailed, "the quote could not be read: %v", err)
 	}
-	selections := quote.PCRSelect.PCRSelections
-	if len(selections) != 1 || selections[0].Hash != tpm2.TPMAlgSHA256 || !bytes.Equal(selections[0].PCRSelect, quotedPCRs) {
-		return nil, refuse(ProofFailed, "the quote is not of the SHA-256 PCRs 0-7 and 11")
+	// Both banks or nothing: whoever extends the SHA-256 PCRs by hand could turn SHA-1 off.
+	if !slices.EqualFunc(quote.PCRSelect.PCRSelections, quotedPCRs, func(a, b tpm2.TPMSPCRSelection) bool {
+		return a.Hash == b.Hash && bytes.Equal(a.PCRSelect, b.PCRSelect)
+	}) {
+		return nil, refuse(ProofFailed, "the quote is not of the SHA-256 PCRs 0-7 and 11 and the SHA-1 PCRs 0-7")
 	}
 	return quote.PCRDigest.Buffer, nil
 }
@@ -189,10 +195,13 @@ func readQuote(e Evidence, ak *ecdsa.PublicKey, nonce []byte) ([]byte, error) {
 // Secure Boot of one of the Urupema's ISOs over nonce. That the AK lives in that TPM is
 // proven by Seal: nothing else can open what it returns.
 //
-// It trusts the firmware to have measured the boot into the SHA-256 PCRs 0-7. Where the
-// firmware leaves them alone (CVE-2021-42299), another system can extend them itself to what a
-// genuine log leads to, and no evidence of the TPM tells that from a genuine boot. Only the
-// ISO, when it is what booted, finds such a machine (checkMeasured of cmd/node-enroll).
+// It trusts the firmware to have measured the boot into the PCRs 0-7 of SHA-256 or of SHA-1.
+// Some firmware leaves those of SHA-256 alone (CVE-2021-42299), and another system can extend
+// them itself to what a genuine log leads to: the SHA-1 ones then still tell what booted. Where
+// the firmware leaves both alone, no evidence of the TPM tells that from a genuine boot. Only
+// the ISO, when it is what booted, finds such a machine (checkMeasured of cmd/node-enroll).
+// The same goes for firmware that measures the boot and no Secure Boot variable, started with
+// Secure Boot off (checkBoot).
 func (v *Verifier) Verify(ctx context.Context, e Evidence, nonce []byte) (*Machine, error) {
 	ak, akName, err := readAK(e.AKPublic)
 	if err != nil {
@@ -213,7 +222,7 @@ func (v *Verifier) Verify(ctx context.Context, e Evidence, nonce []byte) (*Machi
 	pcrs := log.replay()
 	if !v.matches(pcrs, quoted) {
 		if v.unmeasured(log, pcrs, quoted) {
-			return nil, refuse(ProofFailed, "the firmware does not measure the whole boot into the SHA-256 PCRs 0-7: such a machine cannot prove what it booted")
+			return nil, refuse(ProofFailed, "the firmware does not measure the whole boot into the SHA-256 and SHA-1 PCRs 0-7: such a machine cannot prove what it booted")
 		}
 		// What the log shows of the boot says more to the person than the digest does.
 		if err := log.checkBoot(v.Signer); err != nil {
@@ -242,31 +251,45 @@ func (v *Verifier) Verify(ctx context.Context, e Evidence, nonce []byte) (*Machi
 }
 
 // matches says whether the quoted digest is of these PCRs 0-7 and of one of the images.
-func (v *Verifier) matches(pcrs [8][]byte, quoted []byte) bool {
-	firmware := bytes.Join(pcrs[:], nil)
+func (v *Verifier) matches(pcrs firmwarePCRs, quoted []byte) bool {
 	for _, image := range v.Images {
-		digest := sha256.Sum256(slices.Concat(firmware, image))
-		if bytes.Equal(digest[:], quoted) {
+		if bytes.Equal(pcrs.digest(image), quoted) {
 			return true
 		}
 	}
 	return false
 }
 
+// digest is what a TPM signs when it quotes quotedPCRs, with image in PCR 11.
+func (p firmwarePCRs) digest(image []byte) []byte {
+	h := sha256.New()
+	for _, pcr := range slices.Concat(p[0][:], [][]byte{image}, p[1][:]) {
+		h.Write(pcr)
+	}
+	return h.Sum(nil)
+}
+
 // unmeasured says whether the quoted digest is of an honest machine whose firmware logged the
-// boot and left some of the SHA-256 PCRs 0-7 as they start, PCR 11 too or not. The quote has
-// only the digest of the PCRs, so every set of them is tried.
-func (v *Verifier) unmeasured(log *eventLog, pcrs [8][]byte, quoted []byte) bool {
+// boot and left some of the PCRs 0-7 as they start, PCR 11 too or not. The quote has only the
+// digest of the PCRs, so the sets are tried: every one of a bank, with the other bank measured
+// whole or not at all.
+func (v *Verifier) unmeasured(log *eventLog, pcrs firmwarePCRs, quoted []byte) bool {
+	const none, all = 0, 1<<8 - 1
 	start := log.start()
 	untouched := Verifier{Images: append(slices.Clone(v.Images), make([]byte, sha256.Size))}
-	for set := 1; set < 1<<len(pcrs); set++ {
+	left := func(sets ...int) bool {
 		partial := pcrs
-		for i := range partial {
-			if set&(1<<i) != 0 {
-				partial[i] = start[i]
+		for bank, set := range sets {
+			for pcr := range partial[bank] {
+				if set&(1<<pcr) != 0 {
+					partial[bank][pcr] = start[bank][pcr]
+				}
 			}
 		}
-		if untouched.matches(partial, quoted) {
+		return untouched.matches(partial, quoted)
+	}
+	for set := 1; set <= all; set++ {
+		if left(set, none) || left(none, set) || left(set, all) || left(all, set) {
 			return true
 		}
 	}

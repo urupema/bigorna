@@ -25,7 +25,7 @@ func Measure(uki io.ReaderAt) ([][]byte, error) {
 	pcr := make([]byte, sha256.Size)
 	measure := func(data []byte) {
 		digest := sha256.Sum256(data)
-		pcr = extend(pcr, digest[:])
+		pcr = extend(sha256.New(), pcr, digest[:])
 	}
 	found := map[string]bool{}
 	for _, name := range measuredSections {

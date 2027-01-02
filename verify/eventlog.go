@@ -2,16 +2,20 @@ package verify
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"unicode/utf16"
 )
 
 // The firmware's TCG2 event log (TCG PC Client Platform Firmware Profile, crypto-agile
 // format), little-endian: what was measured into each PCR, in order. The log itself is not
-// signed: it counts only once its SHA-256 replay matches the PCRs the TPM quoted.
+// signed: it counts only once its replay in every bank matches the PCRs the TPM quoted.
+// Even then only the digests are proven. An event's type is not measured, and its data only
+// when the digest is the data's own hash.
 
 const (
 	evNoAction                   = 0x3
@@ -19,13 +23,29 @@ const (
 	evEFIVariableDriverConfig    = 0x80000001
 	evEFIBootServicesApplication = 0x80000003
 	evEFIVariableAuthority       = 0x800000e0
-
-	algSHA256 = 0x000b
 )
+
+// firmwareBanks are the PCR banks the firmware has to measure the boot into, in the order of
+// quotedPCRs. SHA-1 is only a second witness, never enough alone: some firmware measures the
+// boot into it and leaves the SHA-256 PCRs for whatever boots to extend. To pass there, a
+// boot of something else would have to reach in SHA-1 the PCRs of a genuine one, a second
+// preimage, which is not what SHA-1 is broken for (collisions).
+var firmwareBanks = [...]struct {
+	alg  uint16
+	name string
+	size uint32
+	hash func() hash.Hash
+}{
+	{0x000b, "SHA-256", sha256.Size, sha256.New},
+	{0x0004, "SHA-1", sha1.Size, sha1.New},
+}
+
+// firmwarePCRs are the PCRs 0-7 of each of firmwareBanks.
+type firmwarePCRs [len(firmwareBanks)][8][]byte
 
 type event struct {
 	pcr, kind uint32
-	digest    []byte
+	digests   [len(firmwareBanks)][]byte
 	data      []byte
 }
 
@@ -118,8 +138,10 @@ func banks(r *reader) (map[uint16]uint32, error) {
 		}
 		sizes[alg] = uint32(size)
 	}
-	if sizes[algSHA256] != sha256.Size {
-		return nil, errors.New("the event log has no SHA-256 bank")
+	for _, bank := range firmwareBanks {
+		if sizes[bank.alg] != bank.size {
+			return nil, fmt.Errorf("the event log has no %s bank", bank.name)
+		}
 	}
 	return sizes, nil
 }
@@ -150,15 +172,19 @@ func parseEvent(r *reader, sizes map[uint16]uint32) (event, error) {
 		if err != nil {
 			return e, err
 		}
-		if alg == algSHA256 {
-			e.digest = digest
+		for i, bank := range firmwareBanks {
+			if alg == bank.alg {
+				e.digests[i] = digest
+			}
 		}
 	}
 	if e.data, err = r.sized(); err != nil {
 		return e, err
 	}
-	if e.digest == nil {
-		return e, errors.New("an event has no SHA-256 digest")
+	for i, bank := range firmwareBanks {
+		if e.digests[i] == nil {
+			return e, fmt.Errorf("an event has no %s digest", bank.name)
+		}
 	}
 	return e, nil
 }
@@ -183,30 +209,33 @@ func parseEventLog(raw []byte) (*eventLog, error) {
 	return log, nil
 }
 
-func extend(pcr, digest []byte) []byte {
-	h := sha256.New()
+func extend(h hash.Hash, pcr, digest []byte) []byte {
 	h.Write(pcr)
 	h.Write(digest)
 	return h.Sum(nil)
 }
 
 // start gives the PCRs 0-7 before any event: zero, and PCR 0 the startup locality.
-func (l *eventLog) start() [8][]byte {
-	var pcrs [8][]byte
-	for i := range pcrs {
-		pcrs[i] = make([]byte, sha256.Size)
+func (l *eventLog) start() firmwarePCRs {
+	var pcrs firmwarePCRs
+	for i, bank := range firmwareBanks {
+		for pcr := range pcrs[i] {
+			pcrs[i][pcr] = make([]byte, bank.size)
+		}
+		pcrs[i][0][bank.size-1] = l.locality
 	}
-	pcrs[0][sha256.Size-1] = l.locality
 	return pcrs
 }
 
 // replay gives the PCRs 0-7 the log leads to: each is extended from its start by every event
 // but EV_NO_ACTION.
-func (l *eventLog) replay() [8][]byte {
+func (l *eventLog) replay() firmwarePCRs {
 	pcrs := l.start()
 	for _, e := range l.events {
 		if e.pcr < 8 && e.kind != evNoAction {
-			pcrs[e.pcr] = extend(pcrs[e.pcr], e.digest)
+			for i, bank := range firmwareBanks {
+				pcrs[i][e.pcr] = extend(bank.hash(), pcrs[i][e.pcr], e.digests[i])
+			}
 		}
 	}
 	return pcrs
@@ -233,10 +262,15 @@ func (e event) variable() (name string, value []byte, err error) {
 	return string(utf16.Decode(units)), rest[nameLength*2 : nameLength*2+dataLength], nil
 }
 
+// measured tells whether the event's digest is the hash of its data, in every bank: a log
+// could otherwise pair the digest of one boot in SHA-256 with that of another in SHA-1.
 func (e event) measured() error {
-	digest := sha256.Sum256(e.data)
-	if !bytes.Equal(digest[:], e.digest) {
-		return fmt.Errorf("an event of PCR %d does not measure its own data", e.pcr)
+	for i, bank := range firmwareBanks {
+		h := bank.hash()
+		h.Write(e.data)
+		if !bytes.Equal(h.Sum(nil), e.digests[i]) {
+			return fmt.Errorf("an event of PCR %d does not measure its own data in %s", e.pcr, bank.name)
+		}
 	}
 	return nil
 }
@@ -249,6 +283,10 @@ func (e event) measured() error {
 // Some firmware measures no Secure Boot variable into PCR 7, against the PC Client profile,
 // yet logs the images Secure Boot verified. Only when PCR 7 holds no variable at all, those
 // verifications stand for it being on, since firmware verifies nothing with it off.
+//
+// An event's type is the log's word alone, and a system that booted something else can extend
+// PCR 7 further and call what the firmware had measured there by another type. So every event
+// of PCR 7 has to measure its own data, and that data has to be what its type holds.
 func (l *eventLog) checkBoot(signer []byte) error {
 	for pcr := range uint32(8) {
 		var separators []event
@@ -271,36 +309,45 @@ func (l *eventLog) checkBoot(signer []byte) error {
 	var configs, authorities int
 	secureBoot, closed := false, false
 	for _, e := range l.events {
-		if e.pcr != 7 {
+		if e.pcr != 7 || e.kind == evNoAction {
 			continue
 		}
+		if err := e.measured(); err != nil {
+			return refuse(ProofFailed, "%v", err)
+		}
+		name, value, err := e.variable()
 		switch e.kind {
 		case evSeparator:
 			closed = true
 		case evEFIVariableDriverConfig:
-			configs++
-			if closed {
-				continue
-			}
-			name, value, err := e.variable()
 			if err != nil {
 				return refuse(ProofFailed, "%v", err)
 			}
+			if closed {
+				return refuse(ProofFailed, "the log has the Secure Boot variable %q after the firmware handed over", name)
+			}
+			configs++
 			if name == "SecureBoot" {
 				secureBoot = bytes.Equal(value, []byte{1})
 			}
 		case evEFIVariableAuthority:
-			if !closed {
-				continue // The firmware's own drivers, before it hands over.
-			}
-			authorities++
-			name, value, err := e.variable()
 			if err != nil {
 				return refuse(ProofFailed, "%v", err)
 			}
+			if !closed { // The firmware's own drivers, before it hands over.
+				if name != "db" {
+					return refuse(ProofFailed, "the log has the variable %q as what verified a driver", name)
+				}
+				continue
+			}
+			authorities++
 			// EFI_SIGNATURE_DATA: the owner's GUID, then the certificate that verified the image.
 			if name != "db" || len(value) < 16 || !bytes.Equal(value[16:], signer) {
 				return refuse(UnknownImage, "an image was booted that the Urupema's key did not sign (authority from %q)", name)
+			}
+		default:
+			if err == nil || bytes.Equal(e.data, make([]byte, 4)) {
+				return refuse(ProofFailed, "the log has a Secure Boot event of PCR 7 as of type %#x", e.kind)
 			}
 		}
 	}
